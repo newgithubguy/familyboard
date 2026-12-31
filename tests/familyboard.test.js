@@ -1,0 +1,301 @@
+'use strict';
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const L = require('../public/logic.js');
+
+// ---------- pure logic ----------
+test('monthly recurrence clamps month-end (Jan 31 -> Feb 28 -> Mar 31)', () => {
+  const ev = { date: '2026-01-31', recurrence: { freq: 'monthly', until: null } };
+  assert.deepStrictEqual(L.occurrenceDates(ev, '2026-01-01', '2026-04-30'),
+    ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30']);
+});
+test('yearly recurrence handles leap day', () => {
+  const ev = { date: '2024-02-29', recurrence: { freq: 'yearly', until: null } };
+  assert.deepStrictEqual(L.occurrenceDates(ev, '2024-01-01', '2028-12-31'),
+    ['2024-02-29', '2025-02-28', '2026-02-28', '2027-02-28', '2028-02-29']);
+});
+test('weekly recurrence respects until and window start', () => {
+  const ev = { date: '2026-12-01', recurrence: { freq: 'weekly', until: '2026-12-22' } };
+  assert.deepStrictEqual(L.occurrenceDates(ev, '2026-12-10', '2027-02-01'),
+    ['2026-12-15', '2026-12-22']);
+});
+test('daily recurrence crosses month boundary', () => {
+  const ev = { date: '2026-01-30', recurrence: { freq: 'daily', until: '2026-02-02' } };
+  assert.deepStrictEqual(L.occurrenceDates(ev, '2026-01-01', '2026-03-01'),
+    ['2026-01-30', '2026-01-31', '2026-02-01', '2026-02-02']);
+});
+test('ICS round-trip: timed, all-day, recurring', () => {
+  const events = [
+    { id: 'a1', title: 'Soccer, practice', date: '2026-12-30', start: '17:30', end: '18:30', allDay: false, location: 'Field 3', notes: '', recurrence: { freq: 'weekly', until: '2027-02-01' } },
+    { id: 'b2', title: 'Birthday', date: '2026-12-31', start: null, end: null, allDay: true, location: '', notes: 'Cake', recurrence: { freq: 'yearly', until: null } }
+  ];
+  const back = L.parseICS(L.eventsToICS(events));
+  assert.strictEqual(back.length, 2);
+  assert.strictEqual(back[0].title, 'Soccer, practice');
+  assert.strictEqual(back[0].start, '17:30');
+  assert.strictEqual(back[0].recurrence.freq, 'weekly');
+  assert.strictEqual(back[0].recurrence.until, '2027-02-01');
+  assert.strictEqual(back[1].allDay, true);
+  assert.strictEqual(back[1].recurrence.freq, 'yearly');
+});
+test('chore due rules: daily/weekly/once', () => {
+  assert.ok(L.choreDueOn({ repeat: 'daily', date: '2026-12-01' }, '2026-12-30'));
+  assert.ok(!L.choreDueOn({ repeat: 'daily', date: '2026-12-01' }, '2026-11-30'));
+  assert.ok(L.choreDueOn({ repeat: 'weekly', date: '2026-12-02' }, '2026-12-30'));
+  assert.ok(!L.choreDueOn({ repeat: 'weekly', date: '2026-12-02' }, '2026-12-31'));
+  assert.ok(L.choreDueOn({ repeat: 'once', date: '2026-12-30' }, '2026-12-30'));
+  assert.ok(!L.choreDueOn({ repeat: 'once', date: '2026-12-30' }, '2026-12-31'));
+});
+
+test('weather scheme mapping by WMO code, dark at night', () => {
+  assert.strictEqual(L.themeForWeather(0, 1), 'sunny');
+  assert.strictEqual(L.themeForWeather(1, 1), 'sunny');
+  assert.strictEqual(L.themeForWeather(2, 1), 'skyblue');
+  assert.strictEqual(L.themeForWeather(3, 1), 'cloudy');
+  assert.strictEqual(L.themeForWeather(45, 1), 'cloudy');
+  assert.strictEqual(L.themeForWeather(61, 1), 'rainy');
+  assert.strictEqual(L.themeForWeather(80, 1), 'rainy');
+  assert.strictEqual(L.themeForWeather(73, 1), 'snowy');
+  assert.strictEqual(L.themeForWeather(95, 1), 'storm');
+  assert.strictEqual(L.themeForWeather(0, 0), 'dark');   // clear night still dark
+  assert.strictEqual(L.themeForWeather(61, 0), 'dark');
+  assert.strictEqual(L.themeForWeather(999, 1), 'skyblue');
+});
+test('sunrise/sunset formatting keeps local wall-clock time', () => {
+  assert.strictEqual(L.formatSunTime('2026-12-31T07:24'), '7:24 AM');
+  assert.strictEqual(L.formatSunTime('2026-12-31T16:52'), '4:52 PM');
+  assert.strictEqual(L.formatSunTime('2026-06-21T05:42:00'), '5:42 AM');
+  assert.strictEqual(L.formatSunTime('2026-06-21T12:00'), '12:00 PM');
+  assert.strictEqual(L.formatSunTime('2026-06-21T00:05'), '12:05 AM');
+  assert.strictEqual(L.formatSunTime(''), '');
+  assert.strictEqual(L.formatSunTime(null), '');
+});
+
+// ---------- server ----------
+let proc, base, dataDir;
+async function startServer(env) {
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  base = 'http://127.0.0.1:' + port;
+  proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dataDir }, env || {}),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch(base + '/healthz'); if (r.ok) return; } catch (_) {}
+    await new Promise(r => setTimeout(r, 150));
+  }
+  throw new Error('server did not start');
+}
+function stopServer() { return new Promise(r => { if (!proc) return r(); proc.once('exit', r); proc.kill(); }); }
+let adminCookie = '';
+const api = async (p, opts, cookie) => {
+  const useCookie = cookie === undefined ? adminCookie : cookie; // null = logged out
+  const r = await fetch(base + p, Object.assign({ headers: { 'Content-Type': 'application/json', ...(useCookie ? { Cookie: useCookie } : {}) } }, opts || {}));
+  return { status: r.status, headers: r.headers, body: await r.json().catch(() => ({})) };
+};
+const post = (p, body, cookie) => api(p, { method: 'POST', body: JSON.stringify(body || {}) }, cookie);
+const put = (p, body, cookie) => api(p, { method: 'PUT', body: JSON.stringify(body || {}) }, cookie);
+const cookieOf = r => (r.headers.get('set-cookie') || '').split(';')[0];
+
+before(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-test-'));
+  await startServer();
+  // First account created is the admin; the suite runs logged in as them.
+  const reg = await post('/api/register', { username: 'admin', password: 'admin-pass-1' }, null);
+  assert.strictEqual(reg.status, 201);
+  assert.strictEqual(reg.body.admin, true);
+  adminCookie = cookieOf(reg);
+  assert.ok(adminCookie.startsWith('fb_session='));
+});
+after(async () => { await stopServer(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+test('first boot seeds labeled demo data', async () => {
+  const { body } = await api('/api/state');
+  assert.strictEqual(body.demo, true);
+  assert.strictEqual(body.members.length, 4);
+  assert.ok(body.events.length >= 8 && body.chores.length >= 5 && body.lists.length >= 2);
+  assert.strictEqual(body.settings.weatherPlace, 'Frederick, MD (demo)');
+  assert.strictEqual(body.settings.theme, 'sunny'); // bright and cheery default
+});
+test('event CRUD', async () => {
+  const created = await post('/api/events', { title: 'Test event', date: '2026-12-30', start: '09:00', end: '10:00', memberIds: [] });
+  assert.strictEqual(created.status, 201);
+  const id = created.body.id;
+  const edited = await put('/api/events/' + id, { title: 'Renamed', date: '2026-12-31', allDay: true, memberIds: [] });
+  assert.strictEqual(edited.body.title, 'Renamed');
+  assert.strictEqual(edited.body.allDay, true);
+  const bad = await post('/api/events', { title: '', date: 'nope' });
+  assert.strictEqual(bad.status, 400);
+  const del = await api('/api/events/' + id, { method: 'DELETE' });
+  assert.strictEqual(del.status, 200);
+  const gone = await api('/api/events/' + id, { method: 'DELETE' });
+  assert.strictEqual(gone.status, 404);
+});
+test('member CRUD + detach on delete', async () => {
+  const m = await post('/api/members', { name: 'Testy', color: '#123456' });
+  assert.strictEqual(m.status, 201);
+  const ev = await post('/api/events', { title: 'With Testy', date: '2026-12-30', allDay: true, memberIds: [m.body.id] });
+  assert.deepStrictEqual(ev.body.memberIds, [m.body.id]);
+  await api('/api/members/' + m.body.id, { method: 'DELETE' });
+  const { body } = await api('/api/state');
+  assert.deepStrictEqual(body.events.find(e => e.id === ev.body.id).memberIds, []);
+  await api('/api/events/' + ev.body.id, { method: 'DELETE' });
+});
+test('chore per-day completion: today done does not complete tomorrow', async () => {
+  const { body: s } = await api('/api/state');
+  const daily = s.chores.find(c => c.repeat === 'daily');
+  const t = L.toISODate(new Date()); const tom = L.addDays(t, 1);
+  const on = await post('/api/chores/toggle', { choreId: daily.id, date: t });
+  assert.strictEqual(on.body.done, true);
+  const { body: s2 } = await api('/api/state');
+  assert.strictEqual(s2.choreDone[daily.id + '|' + t], true);
+  assert.strictEqual(s2.choreDone[daily.id + '|' + tom], undefined);
+  const off = await post('/api/chores/toggle', { choreId: daily.id, date: t });
+  assert.strictEqual(off.body.done, false);
+});
+test('list items add/check/delete via list update', async () => {
+  const list = await post('/api/lists', { name: 'Test list' });
+  const id = list.body.id;
+  await put('/api/lists/' + id, { name: 'Test list', items: [{ id: 'aaaa1111', text: 'Milk', done: false }] });
+  let { body } = await api('/api/state');
+  assert.strictEqual(body.lists.find(l => l.id === id).items[0].text, 'Milk');
+  await put('/api/lists/' + id, { name: 'Test list', items: [{ id: 'aaaa1111', text: 'Milk', done: true }] });
+  ({ body } = await api('/api/state'));
+  assert.strictEqual(body.lists.find(l => l.id === id).items[0].done, true);
+  await api('/api/lists/' + id, { method: 'DELETE' });
+});
+test('meal save and clear', async () => {
+  await put('/api/meals', { date: '2026-12-30', breakfast: 'Eggs', lunch: '', dinner: 'Tacos' });
+  let { body } = await api('/api/state');
+  assert.strictEqual(body.meals['2026-12-30'].dinner, 'Tacos');
+  await put('/api/meals', { date: '2026-12-30', breakfast: '', lunch: '', dinner: '' });
+  ({ body } = await api('/api/state'));
+  assert.strictEqual(body.meals['2026-12-30'], undefined);
+});
+test('ICS import/export over HTTP', async () => {
+  const ics = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x@x\r\nSUMMARY:Imported thing\r\nDTSTART:20270105T140000\r\nDTEND:20270105T150000\r\nRRULE:FREQ=MONTHLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const r = await fetch(base + '/api/import.ics', { method: 'POST', body: ics, headers: { Cookie: adminCookie } });
+  assert.strictEqual((await r.json()).imported, 1);
+  const out = await (await fetch(base + '/api/export.ics', { headers: { Cookie: adminCookie } })).text();
+  assert.ok(out.includes('Imported thing') && out.includes('RRULE:FREQ=MONTHLY'));
+});
+test('photo upload validates magic bytes', async () => {
+  const bad = await fetch(base + '/api/photos?name=x.jpg', { method: 'POST', body: Buffer.from('not an image'), headers: { Cookie: adminCookie } });
+  assert.strictEqual(bad.status, 400);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+  const good = await fetch(base + '/api/photos?name=pic.png', { method: 'POST', body: png, headers: { Cookie: adminCookie } });
+  assert.strictEqual(good.status, 201);
+  const photo = await good.json();
+  const served = await fetch(base + '/uploads/' + photo.filename, { headers: { Cookie: adminCookie } });
+  assert.strictEqual(served.status, 200);
+  await api('/api/photos/' + photo.id, { method: 'DELETE' });
+});
+test('multiple photos upload and all show; oversize gets a clear 413', async () => {
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+  const ids = [];
+  for (const name of ['one.png', 'two.png', 'three.png']) {
+    const r = await fetch(base + '/api/photos?name=' + name, { method: 'POST', body: png, headers: { Cookie: adminCookie } });
+    assert.strictEqual(r.status, 201);
+    ids.push((await r.json()).id);
+  }
+  const { body } = await api('/api/state');
+  assert.strictEqual(body.photos.length, 3);
+  assert.deepStrictEqual(body.photos.map(p => p.name), ['one.png', 'two.png', 'three.png']);
+  const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(8 * 1024 * 1024)]);
+  const tooBig = await fetch(base + '/api/photos?name=big.jpg', { method: 'POST', body: big, headers: { Cookie: adminCookie } });
+  assert.strictEqual(tooBig.status, 413);
+  assert.match((await tooBig.json()).error, /over 8 MB/);
+  for (const id of ids) await api('/api/photos/' + id, { method: 'DELETE' });
+});
+test('color scheme settings: new schemes save, bogus scheme ignored', async () => {
+  for (const theme of ['light', 'skyblue', 'sunny', 'sunnysky', 'weather', 'dark', 'auto']) {
+    const r = await put('/api/settings', { theme });
+    assert.strictEqual(r.body.theme, theme);
+  }
+  const bogus = await put('/api/settings', { theme: 'rainbow' });
+  assert.strictEqual(bogus.body.theme, 'auto');
+  const { body } = await api('/api/state');
+  assert.strictEqual(body.settings.theme, 'auto');
+});
+test('Sunny Sky scheme persists across restart; bogus value falls back safely', async () => {
+  const r = await put('/api/settings', { theme: 'sunnysky' });
+  assert.strictEqual(r.body.theme, 'sunnysky');
+  await stopServer(); await startServer();
+  let { body } = await api('/api/state');
+  assert.strictEqual(body.settings.theme, 'sunnysky'); // survives reload/restart
+  const bogus = await put('/api/settings', { theme: 'sunnysky2' });
+  assert.strictEqual(bogus.body.theme, 'sunnysky'); // invalid ignored, keeps last good
+  ({ body } = await api('/api/state'));
+  assert.strictEqual(body.settings.theme, 'sunnysky');
+});
+test('demo clear empties the board', async () => {
+  await post('/api/demo/clear');
+  const { body } = await api('/api/state');
+  assert.strictEqual(body.demo, false);
+  assert.strictEqual(body.members.length, 0);
+  assert.strictEqual(body.events.length, 0);
+});
+test('persistence across server restart', async () => {
+  await post('/api/members', { name: 'Persisted', color: '#2a9d5c' });
+  await stopServer(); await startServer();
+  const { body } = await api('/api/state');
+  assert.ok(body.members.some(m => m.name === 'Persisted'));
+  assert.strictEqual(body.demo, false); // no re-seed over real data
+});
+test('old Auto default migrates to Sunny Day once; re-picking Auto sticks', async () => {
+  await put('/api/settings', { theme: 'auto' });
+  await stopServer();
+  const dbFile = path.join(dataDir, 'familyboard.json');
+  const saved = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+  saved.version = '1.1.0'; saved.settings.theme = 'auto';
+  fs.writeFileSync(dbFile, JSON.stringify(saved));
+  await startServer();
+  let { body } = await api('/api/state');
+  assert.strictEqual(body.settings.theme, 'sunny');
+  await put('/api/settings', { theme: 'auto' });
+  await stopServer(); await startServer();
+  ({ body } = await api('/api/state'));
+  assert.strictEqual(body.settings.theme, 'auto'); // deliberate choice, no re-migration
+});
+test('accounts: register waits for approval, admin approves, then login works', async () => {
+  // Logged out: board is closed, /api/me says so.
+  assert.strictEqual((await api('/api/state', {}, null)).status, 401);
+  const meOut = await api('/api/me', {}, null);
+  assert.strictEqual(meOut.body.user, null);
+  assert.strictEqual(meOut.body.setupNeeded, false);
+  // Friend registers -> pending, cannot log in yet.
+  const reg = await post('/api/register', { username: 'friend', password: 'friend-pass-1' }, null);
+  assert.strictEqual(reg.status, 201);
+  assert.strictEqual(reg.body.pending, true);
+  const early = await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null);
+  assert.strictEqual(early.status, 403);
+  assert.match(early.body.error, /waiting for approval/);
+  // Duplicate username and short password rejected.
+  assert.strictEqual((await post('/api/register', { username: 'FRIEND', password: 'friend-pass-1' }, null)).status, 409);
+  assert.strictEqual((await post('/api/register', { username: 'shorty', password: 'short' }, null)).status, 400);
+  // Admin sees the pending person; a non-admin cannot list people.
+  const people = await api('/api/users');
+  const friend = people.body.users.find(u => u.username === 'friend');
+  assert.strictEqual(friend.status, 'pending');
+  assert.ok(!JSON.stringify(people.body).includes('passHash'));
+  assert.strictEqual((await api('/api/me')).body.pendingCount, 1);
+  // Wrong password rejected; approve; now login works and board opens.
+  assert.strictEqual((await post('/api/login', { username: 'admin', password: 'nope-nope' }, null)).status, 401);
+  assert.strictEqual((await post('/api/users/' + friend.id + '/approve', {})).status, 200);
+  const login = await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null);
+  assert.strictEqual(login.status, 200);
+  const friendCookie = cookieOf(login);
+  assert.strictEqual((await api('/api/state', {}, friendCookie)).status, 200);
+  assert.strictEqual((await api('/api/users', {}, friendCookie)).status, 403); // not admin
+  // Forged cookie rejected; admin cannot remove self; removing friend revokes login.
+  assert.strictEqual((await api('/api/state', {}, 'fb_session=abc.9999999999999.deadbeef')).status, 401);
+  const me = await api('/api/me');
+  assert.strictEqual((await api('/api/users/' + me.body.user.id, { method: 'DELETE' })).status, 400);
+  assert.strictEqual((await api('/api/users/' + friend.id, { method: 'DELETE' })).status, 200);
+  assert.strictEqual((await api('/api/state', {}, friendCookie)).status, 401);
+  assert.strictEqual((await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null)).status, 401);
+});

@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FamilyBoard — Family Calendar</title>
+<meta name="description" content="A Skylight-style family calendar, chores, lists and meals board for a kitchen wall tablet.">
+<link rel="icon" href="icon.svg?v=1.2.0" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest?v=1.2.0">
+<meta name="theme-color" content="#fdf6ec">
+<script src="theme-init.js?v=1.2.0"></script>
+<link rel="stylesheet" href="styles.css?v=1.2.0">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <div class="login-card">
+    <div class="login-logo" aria-hidden="true">🗓️</div>
+    <h1>FamilyBoard</h1>
+    <p id="login-intro">Log in to open the board.</p>
+    <div id="login-tabs" class="login-tabs">
+      <button type="button" id="tab-login" class="login-tab active">Log in</button>
+      <button type="button" id="tab-register" class="login-tab">Register</button>
+    </div>
+    <form id="login-form">
+      <input type="text" id="login-username" autocomplete="username" placeholder="Username" required>
+      <input type="password" id="login-password" autocomplete="current-password" placeholder="Password" required>
+      <button type="submit" class="btn primary big">Open the board</button>
+    </form>
+    <form id="register-form" class="hidden">
+<input type="text" id="reg-username" autocomplete="username" placeholder="Pick a username" maxlength="30" required>
+      <input type="password" id="reg-password" autocomplete="new-password" placeholder="Password (8+ characters)" minlength="8" required>
+      <button type="submit" id="reg-submit" class="btn primary big">Register</button>
+      <p class="muted" id="reg-note">After registering, the admin approves your account before you can log in.</p>
+    </form>
+    <p id="login-error" class="error" role="alert"></p>
+    <p id="login-ok" class="login-ok" role="status"></p>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="brand">
+      <img src="icon.svg?v=1.2.0" alt="" class="brand-icon">
+      <div>
+        <div id="family-name" class="family-name">FamilyBoard</div>
+        <div id="demo-badge" class="demo-badge hidden">Demo data — clear it in Settings</div>
+      </div>
+    </div>
+    <div class="clockbox">
+      <div id="clock" class="clock">--:--</div>
+      <div id="today-label" class="today-label"></div>
+    </div>
+    <div id="weather" class="weather" title="Weather (Open-Meteo)"></div>
+    <button id="fullscreen-toggle" class="btn fs-btn" type="button" aria-pressed="false" title="Toggle full screen">
+      <svg class="fs-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      <span id="fullscreen-label">Full screen</span>
+    </button>
+  </header>
+
+  <nav class="mainnav" aria-label="Main">
+    <button data-view="calendar" class="navbtn active">📅 Calendar</button>
+    <button data-view="chores" class="navbtn">⭐ Chores</button>
+    <button data-view="lists" class="navbtn">🛒 Lists</button>
+    <button data-view="meals" class="navbtn">🍽️ Meals</button>
+    <button data-view="photos" class="navbtn">🖼️ Photos</button>
+    <button data-view="settings" class="navbtn">⚙️ Settings<span id="pending-badge" class="pending-badge hidden" title="People waiting for approval"></span></button>
+  </nav>
+
+  <main id="main">
+    <section id="view-calendar" class="view">
+      <div class="cal-toolbar">
+        <div class="seg" role="tablist" aria-label="Calendar view">
+          <button data-cal="month" class="segbtn active">Month</button>
+          <button data-cal="week" class="segbtn">Week</button>
+          <button data-cal="day" class="segbtn">Day</button>
+        </div>
+        <div class="cal-nav">
+          <button id="cal-prev" class="btn icon" aria-label="Previous">‹</button>
+          <button id="cal-today" class="btn">Today</button>
+          <button id="cal-next" class="btn icon" aria-label="Next">›</button>
+        </div>
+        <h2 id="cal-title" class="cal-title"></h2>
+        <button id="event-add" class="btn primary">＋ Event</button>
+      </div>
+      <div id="member-filter" class="member-filter" aria-label="Filter by family member"></div>
+      <div id="calendar-body"></div>
+    </section>
+
+    <section id="view-chores" class="view hidden">
+      <div class="section-head">
+        <h2>⭐ Chores</h2>
+        <div class="cal-nav">
+          <button id="chore-prev" class="btn icon" aria-label="Previous day">‹</button>
+          <button id="chore-today" class="btn">Today</button>
+          <button id="chore-next" class="btn icon" aria-label="Next day">›</button>
+        </div>
+        <span id="chore-date-label" class="muted"></span>
+        <button id="chore-add" class="btn primary">＋ Chore</button>
+      </div>
+      <div id="stars-tally" class="stars-tally"></div>
+      <div id="chores-body"></div>
+    </section>
+
+    <section id="view-lists" class="view hidden">
+      <div class="section-head"><h2>🛒 Lists</h2><button id="list-add" class="btn primary">＋ List</button></div>
+      <div id="lists-body" class="lists-grid"></div>
+    </section>
+
+    <section id="view-meals" class="view hidden">
+      <div class="section-head">
+        <h2>🍽️ Meal planner</h2>
+        <div class="cal-nav">
+          <button id="meal-prev" class="btn icon" aria-label="Previous week">‹</button>
+          <button id="meal-today" class="btn">This week</button>
+          <button id="meal-next" class="btn icon" aria-label="Next week">›</button>
+        </div>
+        <span id="meal-week-label" class="muted"></span>
+      </div>
+      <div id="meals-body"></div>
+    </section>
+
+    <section id="view-photos" class="view hidden">
+      <div class="section-head">
+        <h2>🖼️ Photo frame</h2>
+        <label class="btn primary file-btn">＋ Add photos
+          <input type="file" id="photo-input" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,.heic,.heif" multiple hidden>
+        </label>
+        <button id="slideshow-now" class="btn">▶ Start slideshow</button>
+      </div>
+      <p class="muted">Photos show as a screensaver when the board is idle (set the minutes in Settings). Tap anywhere to wake it. Pick as many as you like — big phone photos are shrunk automatically before uploading.</p>
+      <div id="photos-body" class="photos-grid"></div>
+    </section>
+
+    <section id="view-settings" class="view hidden">
+      <h2>⚙️ Settings</h2>
+      <div class="settings-grid">
+        <div class="card" id="people-card">
+          <h3>People &amp; approvals</h3>
+          <p class="muted" id="account-line"></p>
+          <div id="people-body"></div>
+          <button id="logout" class="btn">Log out</button>
+        </div>
+        <div class="card">
+          <h3>Family members</h3>
+          <div id="members-body"></div>
+          <button id="member-add" class="btn primary">＋ Add member</button>
+        </div>
+        <div class="card">
+          <h3>Board</h3>
+          <label>Family name <input id="set-family" type="text" maxlength="80"></label>
+          <label>Week starts
+            <select id="set-weekstart"><option value="sunday">Sunday</option><option value="monday">Monday</option></select>
+          </label>
+          <label>Color scheme
+            <select id="set-theme">
+              <option value="sunny">Sunny Day (default)</option>
+              <option value="sunnysky">Sunny Sky</option>
+              <option value="skyblue">Sky Blue</option>
+              <option value="light">Light</option>
+              <option value="weather">Weather (match today)</option>
+              <option value="auto">Auto (follow device)</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+          <p class="muted">Sunny Day is the bright, cheery default. Sunny Sky mixes a soft powder-blue sky with buttery pastel yellows. Weather scheme: clear → Sunny Day, partly cloudy → Sky Blue, cloudy/foggy → soft gray, rain → Rainy, snow → Snowy, thunderstorm → Storm, and Dark at night. It needs a weather place set in the Weather card; without one it stays Sunny Day.</p>
+          <label>Screensaver after idle (minutes, 0 = never)
+            <input id="set-idle" type="number" min="0" max="120" step="1">
+          </label>
+          <button id="settings-save" class="btn primary">Save board settings</button>
+        </div>
+        <div class="card">
+          <h3>Weather (optional, no API key)</h3>
+          <p class="muted" id="weather-current"></p>
+          <label>City or ZIP <input id="set-weather" type="text" placeholder="e.g. Frederick, MD or 21701"></label>
+          <div class="row">
+            <button id="weather-search" class="btn">Find place</button>
+            <button id="weather-clear" class="btn danger-ghost">Turn weather off</button>
+          </div>
+          <div id="weather-results"></div>
+        </div>
+        <div class="card">
+          <h3>Import / export</h3>
+          <div class="col">
+            <a class="btn" href="/api/export.ics">⬇ Export calendar (.ics)</a>
+            <label class="btn file-btn">⬆ Import calendar (.ics)<input type="file" id="ics-input" accept=".ics,text/calendar" hidden></label>
+            <a class="btn" href="/api/export.json">⬇ Download full backup (JSON)</a>
+            <label class="btn file-btn">⬆ Restore backup (JSON)<input type="file" id="json-input" accept=".json,application/json" hidden></label>
+          </div>
+          <p class="muted">The JSON backup covers members, events, chores, lists and meals. Photo files live in the data volume — back up the whole volume to include them (see README).</p>
+        </div>
+        <div class="card">
+          <h3>Demo data &amp; reset</h3>
+          <div class="col">
+            <button id="demo-clear" class="btn">Clear demo data &amp; start with my family</button>
+            <button id="reset-all" class="btn danger">Start completely fresh (delete everything)</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>About</h3>
+          <p>FamilyBoard <strong>v1.2.0</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
+          <p class="muted">Google/Outlook account sync, notifications, and editing a single occurrence of a recurring event are deferred for a later version. Use .ics import/export to move events today.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="footer">FamilyBoard v1.2.0 · Your data stays in your container's <code>/data</code> volume</footer>
+</div>
+
+<div id="screensaver" class="screensaver hidden" role="button" aria-label="Screensaver — tap to wake">
+  <img id="ss-img" alt="">
+  <div class="ss-overlay">
+    <div id="ss-clock" class="ss-clock"></div>
+    <div id="ss-date" class="ss-date"></div>
+    <div id="ss-weather" class="ss-weather"></div>
+    <div id="ss-next" class="ss-next"></div>
+  </div>
+</div>
+
+<dialog id="modal"><form method="dialog" id="modal-form">
+  <h3 id="modal-title"></h3>
+  <div id="modal-body"></div>
+  <div class="modal-actions">
+    <button type="button" id="modal-delete" class="btn danger hidden">Delete</button>
+    <span class="spacer"></span>
+    <button type="button" id="modal-cancel" class="btn">Cancel</button>
+    <button type="submit" id="modal-save" class="btn primary">Save</button>
+  </div>
+</form></dialog>
+
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="logic.js?v=1.2.0"></script>
+<script src="app.js?v=1.2.0"></script>
+</body>
+</html>

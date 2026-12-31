@@ -1,0 +1,22 @@
+# FamilyBoard — paste this into a Dockhand stack (see README.md).
+# Build the image first (README step 1), or point `build:` at the extracted folder.
+services:
+  familyboard:
+    image: familyboard:1.2.0
+    container_name: familyboard
+    restart: unless-stopped
+    ports:
+      - "8090:3000"          # host 8090 -> container 3000
+    environment:
+      TZ: America/New_York
+    volumes:
+      - familyboard_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  familyboard_data:

@@ -1,0 +1,724 @@
+'use strict';
+const L = window.FBLogic;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let state = null, meUser = null, pendingCount = 0;
+let view = 'calendar', calMode = 'month';
+let cursor = L.toISODate(new Date());       // calendar anchor date
+let choreDate = L.toISODate(new Date());
+let mealWeek = L.toISODate(new Date());
+let memberFilter = null;                     // null = everyone
+let weatherText = '', ssWeatherText = '';
+let currentWeather = null;                  // { code, isDay } from Open-Meteo
+
+const params = new URLSearchParams(location.search);
+if (['calendar', 'chores', 'lists', 'meals', 'photos', 'settings'].includes(params.get('view'))) view = params.get('view');
+if (['month', 'week', 'day'].includes(params.get('cal'))) calMode = params.get('cal');
+
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  if (r.status === 401) { showLogin(); throw new Error('login'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('Request failed (' + r.status + ')'));
+  return data;
+}
+function toast(msg, ms) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.add('hidden'), ms || 3200);
+}
+const memberById = id => state.members.find(m => m.id === id);
+const initials = name => name.trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+const avatar = m => m ? `<span class="avatar" style="background:${esc(m.color)}" title="${esc(m.name)}">${esc(initials(m.name))}</span>` : '';
+const fmtTime = t => { if (!t) return ''; let [h, m] = t.split(':').map(Number); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + ':' + L.pad(m) + ' ' + ap; };
+const niceDate = s => L.fromISODate(s).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+const shortDate = s => L.fromISODate(s).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+function weekStartOf(s) {
+  const d = L.fromISODate(s); let dow = d.getDay();
+  if (state.settings.weekStart === 'monday') dow = (dow + 6) % 7;
+  return L.addDays(s, -dow);
+}
+const dowNames = () => state.settings.weekStart === 'monday'
+  ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// ---------- clock & weather ----------
+function tickClock() {
+  const now = new Date();
+  let h = now.getHours(); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  const t = h + ':' + L.pad(now.getMinutes()) + ' ' + ap;
+  $('#clock').textContent = t;
+  $('#today-label').textContent = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  $('#ss-clock').textContent = t;
+  $('#ss-date').textContent = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+}
+const WMO = { 0: '☀️ Clear', 1: '🌤️ Mostly clear', 2: '⛅ Partly cloudy', 3: '☁️ Cloudy', 45: '🌫️ Foggy', 48: '🌫️ Foggy', 51: '🌦️ Light drizzle', 53: '🌦️ Drizzle', 55: '🌦️ Drizzle', 61: '🌧️ Light rain', 63: '🌧️ Rain', 65: '🌧️ Heavy rain', 71: '🌨️ Light snow', 73: '🌨️ Snow', 75: '❄️ Heavy snow', 80: '🌦️ Showers', 81: '🌧️ Showers', 82: '⛈️ Heavy showers', 95: '⛈️ Thunderstorm', 96: '⛈️ Thunderstorm', 99: '⛈️ Thunderstorm' };
+// Sunrise = sun rising over the horizon with an up arrow; sunset = the same
+// sun with a down arrow. Drawn icons + words, clearer than 🌅/🌇 at pill size.
+const sunIcon = up => '<svg class="sun-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M6.5 17a5.5 5.5 0 0 1 11 0"/>' +
+  '<path d="M2.5 17h19M5 20.5h14"/>' +
+  (up ? '<path d="M12 13.5v-6M8.8 10.3L12 7l3.2 3.3"/>' : '<path d="M12 7.5v6M8.8 10.7L12 14l3.2-3.3"/>') +
+  '</svg>';
+async function loadWeather() {
+  const s = state.settings;
+  if (s.weatherLat == null || s.weatherLon == null) {
+    weatherText = ''; ssWeatherText = ''; currentWeather = null;
+    $('#weather').textContent = ''; $('#ss-weather').textContent = '';
+    try { localStorage.removeItem('fb-resolved-theme'); } catch (_) {}
+    applyTheme();
+    return;
+  }
+  try {
+    const u = 'https://api.open-meteo.com/v1/forecast?latitude=' + s.weatherLat + '&longitude=' + s.weatherLon +
+      '&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&temperature_unit=fahrenheit&timezone=auto&forecast_days=1';
+    const r = await fetch(u); if (!r.ok) throw new Error('weather');
+    const d = await r.json();
+    currentWeather = { code: d.current.weather_code, isDay: d.current.is_day };
+    weatherText = (WMO[d.current.weather_code] || '🌡️') + ' ' + Math.round(d.current.temperature_2m) + '°F · H ' +
+      Math.round(d.daily.temperature_2m_max[0]) + '° / L ' + Math.round(d.daily.temperature_2m_min[0]) + '°';
+    const sunrise = L.formatSunTime(d.daily.sunrise && d.daily.sunrise[0]);
+    const sunset = L.formatSunTime(d.daily.sunset && d.daily.sunset[0]);
+    const sunText = (sunrise && sunset) ? 'Sunrise ' + sunrise + ' · Sunset ' + sunset : '';
+    $('#weather').innerHTML = esc(weatherText) + (sunText
+      ? '<span class="sun">' + sunIcon(true) + 'Sunrise ' + esc(sunrise) +
+        '<span class="sun-sep">·</span>' + sunIcon(false) + 'Sunset ' + esc(sunset) + '</span>'
+      : '');
+    ssWeatherText = weatherText + (sunText ? ' · ' + sunText : '') +
+      (s.weatherPlace ? ' · ' + s.weatherPlace.replace(' (demo)', '') : '');
+    $('#ss-weather').textContent = ssWeatherText;
+    applyTheme();
+  } catch (_) { /* offline: keep last text and scheme, never break the board */ }
+}
+
+// ---------- render: shared ----------
+const FIXED_THEMES = ['light', 'dark', 'skyblue', 'sunny', 'sunnysky', 'cloudy', 'rainy', 'snowy', 'storm'];
+const THEME_BG = { light: '#fdf6ec', dark: '#171310', skyblue: '#e8f4fc', sunny: '#fff7d6', sunnysky: '#dff1fb', cloudy: '#eef1f4', rainy: '#dfeaf2', snowy: '#f4f9fc', storm: '#1c2430' };
+function applyTheme() {
+  const t = params.get('theme') || state.settings.theme;
+  let resolved;
+  if (FIXED_THEMES.includes(t)) resolved = t;
+  else if (t === 'weather') {
+    if (currentWeather) resolved = L.themeForWeather(currentWeather.code, currentWeather.isDay);
+    else {
+      // Weather not loaded yet (or off): keep the last weather scheme, else Sunny Day.
+      let cached = null;
+      try { cached = localStorage.getItem('fb-resolved-theme'); } catch (_) {}
+      resolved = FIXED_THEMES.includes(cached) ? cached : 'sunny';
+    }
+  } else resolved = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta && THEME_BG[resolved]) meta.setAttribute('content', THEME_BG[resolved]);
+  try {
+    localStorage.setItem('fb-theme', state.settings.theme);
+    localStorage.setItem('fb-resolved-theme', resolved);
+  } catch (_) {}
+}
+function renderAll() {
+  $('#family-name').textContent = state.settings.familyName || 'FamilyBoard';
+  $('#demo-badge').classList.toggle('hidden', !state.demo);
+  document.querySelectorAll('.navbtn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  ['calendar', 'chores', 'lists', 'meals', 'photos', 'settings'].forEach(v =>
+    $('#view-' + v).classList.toggle('hidden', v !== view));
+  applyTheme();
+  if (view === 'calendar') renderCalendar();
+  if (view === 'chores') renderChores();
+  if (view === 'lists') renderLists();
+  if (view === 'meals') renderMeals();
+  if (view === 'photos') renderPhotos();
+  if (view === 'settings') renderSettings();
+}
+async function refresh() {
+  try {
+    state = await api('/api/state'); renderAll();
+    // Keep the approvals badge current for the admin.
+    if (meUser && meUser.role === 'admin') {
+      const me = await (await fetch('/api/me')).json().catch(() => ({}));
+      pendingCount = me.pendingCount || 0; renderPendingBadge();
+      if (view === 'settings') renderPeople();
+    }
+  } catch (_) { /* login screen handles 401 */ }
+}
+function renderPendingBadge() {
+  const b = $('#pending-badge');
+  b.textContent = pendingCount || '';
+  b.classList.toggle('hidden', !pendingCount);
+}
+
+// ---------- calendar ----------
+function eventColor(ev) { const m = ev.memberIds.map(memberById).find(Boolean); return m ? m.color : '#999'; }
+function visibleEvents(from, to) {
+  const evs = memberFilter ? state.events.filter(e => e.memberIds.includes(memberFilter)) : state.events;
+  return L.expandEvents(evs, from, to);
+}
+function evtChip(ev) {
+  const time = ev.allDay ? '' : `<span class="t">${esc(fmtTime(ev.start))}</span>`;
+  return `<button class="evt" data-event="${ev.id}" style="--c:${esc(eventColor(ev))}" title="${esc(ev.title)}">${time}${esc(ev.title)}</button>`;
+}
+function renderCalendar() {
+  document.querySelectorAll('[data-cal]').forEach(b => b.classList.toggle('active', b.dataset.cal === calMode));
+  const mf = $('#member-filter');
+  mf.innerHTML = `<button class="chip ${memberFilter ? '' : 'on'}" data-filter="">👨‍👩‍👧‍👦 Everyone</button>` +
+    state.members.map(m => `<button class="chip ${memberFilter === m.id ? 'on' : ''}" data-filter="${m.id}" style="color:${esc(m.color)}">${avatar(m)} ${esc(m.name)}</button>`).join('');
+  mf.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => { memberFilter = b.dataset.filter || null; renderCalendar(); });
+
+  const body = $('#calendar-body'); const todayS = L.toISODate(new Date());
+  if (calMode === 'month') {
+    const p = L.parseDate(cursor);
+    $('#cal-title').textContent = L.fromISODate(cursor).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const first = L.fmtDate(p.y, p.m, 1);
+    const gridStart = weekStartOf(first);
+    const occ = visibleEvents(gridStart, L.addDays(gridStart, 41));
+    const byDay = {}; occ.forEach(e => (byDay[e.occDate] = byDay[e.occDate] || []).push(e));
+    let html = '<div class="month-grid">' + dowNames().map(d => `<div class="dow">${d}</div>`).join('');
+    for (let i = 0; i < 42; i++) {
+      const date = L.addDays(gridStart, i); const dp = L.parseDate(date);
+      const list = byDay[date] || [];
+      html += `<div class="daycell ${dp.m !== p.m ? 'other' : ''} ${date === todayS ? 'today' : ''}" data-day="${date}">
+        <div class="daynum">${dp.d}</div>${list.slice(0, list.length > 2 ? 1 : 2).map(evtChip).join('')}
+        ${list.length > 2 ? `<div class="more">+${list.length - 1} more</div>` : ''}</div>`;
+    }
+    body.innerHTML = html + '</div>';
+  } else if (calMode === 'week') {
+    const start = weekStartOf(cursor); const end = L.addDays(start, 6);
+    $('#cal-title').textContent = shortDate(start) + ' – ' + shortDate(end);
+    const occ = visibleEvents(start, end);
+    const byDay = {}; occ.forEach(e => (byDay[e.occDate] = byDay[e.occDate] || []).push(e));
+    body.innerHTML = '<div class="week-grid">' + Array.from({ length: 7 }, (_, i) => {
+      const date = L.addDays(start, i);
+      return `<div class="week-col ${date === todayS ? 'today' : ''}" data-day="${date}">
+        <h3>${dowNames()[i]}<br>${L.parseDate(date).d}</h3>${(byDay[date] || []).map(evtChip).join('') || '<p class="muted">—</p>'}</div>`;
+    }).join('') + '</div>';
+  } else {
+    $('#cal-title').textContent = niceDate(cursor);
+    const occ = visibleEvents(cursor, cursor);
+    body.innerHTML = occ.length ? '<div class="agenda">' + occ.map(ev => `
+      <button class="agenda-item" data-event="${ev.id}" style="--c:${esc(eventColor(ev))}">
+        <span class="agenda-time">${ev.allDay ? 'All day' : esc(fmtTime(ev.start)) + (ev.end ? '<br>' + esc(fmtTime(ev.end)) : '')}</span>
+        <span><span class="ttl">${esc(ev.title)}</span>
+        ${ev.location ? `<br>📍 ${esc(ev.location)}` : ''}${ev.notes ? `<br><span class="muted">${esc(ev.notes)}</span>` : ''}
+        <br>${ev.memberIds.map(id => avatar(memberById(id))).join(' ')}
+        ${ev.recurrence.freq !== 'none' ? `<span class="muted">↻ ${esc(ev.recurrence.freq)}</span>` : ''}</span>
+      </button>`).join('') + '</div>'
+      : '<div class="empty">Nothing scheduled this day. Tap ＋ Event to add something.</div>';
+  }
+  body.querySelectorAll('[data-event]').forEach(b => b.onclick = e => { e.stopPropagation(); openEvent(state.events.find(x => x.id === b.dataset.event)); });
+  body.querySelectorAll('[data-day]').forEach(c => c.onclick = () => { cursor = c.dataset.day; calMode = 'day'; renderCalendar(); });
+}
+function moveCursor(dir) {
+  if (calMode === 'month') { const p = L.parseDate(cursor); let m = p.m + dir, y = p.y; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } cursor = L.fmtDate(y, m, Math.min(p.d, L.daysInMonth(y, m))); }
+  else cursor = L.addDays(cursor, dir * (calMode === 'week' ? 7 : 1));
+  renderCalendar();
+}
+
+// ---------- modal helper ----------
+let modalSave = null, modalDelete = null;
+function openModal(title, bodyHtml, onSave, onDelete) {
+  $('#modal-title').textContent = title;
+  $('#modal-body').innerHTML = bodyHtml;
+  $('#modal-delete').classList.toggle('hidden', !onDelete);
+  modalSave = onSave; modalDelete = onDelete;
+  const d = $('#modal'); if (!d.open) d.showModal();
+  const first = $('#modal-body input, #modal-body select, #modal-body textarea');
+  if (first && matchMedia('(pointer:fine)').matches) first.focus();
+}
+$('#modal-cancel').onclick = () => $('#modal').close();
+$('#modal-delete').onclick = async () => { if (modalDelete && await modalDelete()) $('#modal').close(); };
+$('#modal-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (modalSave && await modalSave(new FormData(e.target))) $('#modal').close();
+});
+const val = id => document.getElementById(id).value;
+
+function openEvent(ev, presetDate) {
+  const e = ev || { title: '', date: presetDate || cursor, start: '09:00', end: '10:00', allDay: false, memberIds: [], location: '', notes: '', recurrence: { freq: 'none', until: null } };
+  openModal(ev ? 'Edit event' : 'New event', `
+    <label>Title <input id="f-title" type="text" maxlength="200" value="${esc(e.title)}" required placeholder="e.g. Soccer practice"></label>
+    <label>Who <span class="member-pick">${state.members.map(m =>
+      `<button type="button" class="chip ${e.memberIds.includes(m.id) ? 'on' : ''}" data-pick="${m.id}" style="color:${esc(m.color)}">${avatar(m)} ${esc(m.name)}</button>`).join('') || '<span class="muted">Add family members in Settings</span>'}</span></label>
+    <label>Date <input id="f-date" type="date" value="${esc(e.date)}" required></label>
+    <label class="check"><input id="f-allday" type="checkbox" ${e.allDay ? 'checked' : ''}> All day</label>
+    <div class="row">
+      <label style="flex:1">Starts <input id="f-start" type="time" value="${esc(e.start || '09:00')}"></label>
+      <label style="flex:1">Ends <input id="f-end" type="time" value="${esc(e.end || '10:00')}"></label>
+    </div>
+    <label>Repeats
+      <select id="f-freq">${['none', 'daily', 'weekly', 'monthly', 'yearly'].map(f =>
+        `<option value="${f}" ${e.recurrence.freq === f ? 'selected' : ''}>${f === 'none' ? 'Does not repeat' : f[0].toUpperCase() + f.slice(1)}</option>`).join('')}</select></label>
+    <label>Repeat until (optional) <input id="f-until" type="date" value="${esc(e.recurrence.until || '')}"></label>
+    ${ev && e.recurrence.freq !== 'none' ? '<p class="muted">Editing or deleting changes the whole repeating series.</p>' : ''}
+    <label>Location <input id="f-location" type="text" maxlength="200" value="${esc(e.location)}"></label>
+    <label>Notes <textarea id="f-notes" maxlength="2000">${esc(e.notes)}</textarea></label>`,
+    async () => {
+      const memberIds = [...document.querySelectorAll('[data-pick].on')].map(b => b.dataset.pick);
+      const payload = { title: val('f-title'), date: val('f-date'), allDay: $('#f-allday').checked,
+        start: val('f-start'), end: val('f-end'), memberIds, location: val('f-location'), notes: val('f-notes'),
+        recurrence: { freq: val('f-freq'), until: val('f-until') || null } };
+      try {
+        if (ev) await api('/api/events/' + ev.id, { method: 'PUT', body: JSON.stringify(payload) });
+        else await api('/api/events', { method: 'POST', body: JSON.stringify(payload) });
+        toast('Event saved'); await refresh(); return true;
+      } catch (err) { toast(err.message); return false; }
+    },
+    ev ? async () => {
+      if (!confirm('Delete "' + ev.title + '"' + (ev.recurrence.freq !== 'none' ? ' and all its repeats' : '') + '?')) return false;
+      await api('/api/events/' + ev.id, { method: 'DELETE' }); toast('Event deleted'); await refresh(); return true;
+    } : null);
+  document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => b.classList.toggle('on'));
+}
+
+// ---------- chores ----------
+function starsFor(memberId) {
+  let n = 0;
+  for (const c of state.chores) if (c.memberId === memberId)
+    for (const k of Object.keys(state.choreDone)) if (k.startsWith(c.id + '|')) n += c.points;
+  return n;
+}
+function renderChores() {
+  $('#chore-date-label').textContent = niceDate(choreDate);
+  $('#stars-tally').innerHTML = state.members.map(m =>
+    `<span class="star-card">${avatar(m)} ${esc(m.name)} · ⭐ ${starsFor(m.id)}</span>`).join('') ||
+    '<span class="muted">Add family members in Settings to assign chores.</span>';
+  const due = state.chores.filter(c => L.choreDueOn(c, choreDate));
+  const groups = [...state.members.map(m => ({ m, list: due.filter(c => c.memberId === m.id) })),
+    { m: null, list: due.filter(c => !c.memberId) }].filter(g => g.list.length);
+  $('#chores-body').innerHTML = groups.length ? groups.map(g => `
+    <div class="chore-group"><h3>${g.m ? avatar(g.m) + ' ' + esc(g.m.name) : '🧺 Anyone'}</h3>
+    ${g.list.map(c => { const done = !!state.choreDone[c.id + '|' + choreDate]; return `
+      <div class="chore ${done ? 'done' : ''}" style="--c:${esc(g.m ? g.m.color : '#999')}">
+        <button class="chore-check" data-toggle="${c.id}" aria-label="Mark ${esc(c.title)} ${done ? 'not done' : 'done'}">${done ? '✓' : ''}</button>
+        <span class="ttl">${esc(c.title)}${c.repeat !== 'once' ? ` <span class="muted">↻ ${c.repeat}</span>` : ''}</span>
+        <span class="pts">⭐ ${c.points}</span>
+        <button class="icon-btn" data-edit-chore="${c.id}" aria-label="Edit chore">✏️</button>
+      </div>`; }).join('')}</div>`).join('')
+    : '<div class="empty">No chores due this day. 🎉</div>';
+  document.querySelectorAll('[data-toggle]').forEach(b => b.onclick = async () => {
+    await api('/api/chores/toggle', { method: 'POST', body: JSON.stringify({ choreId: b.dataset.toggle, date: choreDate }) });
+    await refresh();
+  });
+  document.querySelectorAll('[data-edit-chore]').forEach(b => b.onclick = () =>
+    openChore(state.chores.find(c => c.id === b.dataset.editChore)));
+}
+function openChore(ch) {
+  const c = ch || { title: '', memberId: state.members[0]?.id || null, repeat: 'daily', date: choreDate, points: 1 };
+  openModal(ch ? 'Edit chore' : 'New chore', `
+    <label>Chore <input id="f-title" type="text" maxlength="200" value="${esc(c.title)}" required placeholder="e.g. Feed the dog"></label>
+    <label>Who <select id="f-member"><option value="">Anyone</option>${state.members.map(m =>
+      `<option value="${m.id}" ${c.memberId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+    <label>Repeats <select id="f-repeat">
+      <option value="once" ${c.repeat === 'once' ? 'selected' : ''}>Just once</option>
+      <option value="daily" ${c.repeat === 'daily' ? 'selected' : ''}>Every day</option>
+      <option value="weekly" ${c.repeat === 'weekly' ? 'selected' : ''}>Every week</option></select></label>
+    <label>${c.repeat === 'once' ? 'Due date' : 'Starts'} <input id="f-date" type="date" value="${esc(c.date)}" required></label>
+    <label>Stars when done <input id="f-points" type="number" min="0" max="100" value="${c.points}"></label>`,
+    async () => {
+      const payload = { title: val('f-title'), memberId: val('f-member') || null, repeat: val('f-repeat'), date: val('f-date'), points: Number(val('f-points')) };
+      try {
+        if (ch) await api('/api/chores/' + ch.id, { method: 'PUT', body: JSON.stringify(payload) });
+        else await api('/api/chores', { method: 'POST', body: JSON.stringify(payload) });
+        toast('Chore saved'); await refresh(); return true;
+      } catch (err) { toast(err.message); return false; }
+    },
+    ch ? async () => {
+      if (!confirm('Delete chore "' + ch.title + '"? Its stars go too.')) return false;
+      await api('/api/chores/' + ch.id, { method: 'DELETE' }); await refresh(); return true;
+    } : null);
+}
+
+// ---------- lists ----------
+function renderLists() {
+  $('#lists-body').innerHTML = state.lists.length ? state.lists.map(list => `
+    <div class="card list-card">
+      <h3>${esc(list.name)} <span class="spacer"></span>
+        <button class="icon-btn" data-del-list="${list.id}" aria-label="Delete list">🗑️</button></h3>
+      ${list.items.map(i => `<div class="list-item ${i.done ? 'done' : ''}">
+        <input type="checkbox" data-item="${list.id}|${i.id}" ${i.done ? 'checked' : ''} aria-label="${esc(i.text)}">
+        <span class="txt">${esc(i.text)}</span>
+        <button class="icon-btn" data-del-item="${list.id}|${i.id}" aria-label="Remove item">✕</button></div>`).join('') || '<p class="muted">Nothing here yet.</p>'}
+      <form class="add-row" data-add-item="${list.id}">
+        <input type="text" maxlength="300" placeholder="Add an item…" aria-label="New item">
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+    </div>`).join('') : '<div class="empty">No lists yet — add Groceries, To-do, anything.</div>';
+  const saveList = async list => { await api('/api/lists/' + list.id, { method: 'PUT', body: JSON.stringify(list) }); await refresh(); };
+  document.querySelectorAll('[data-item]').forEach(cb => cb.onchange = () => {
+    const [lid, iid] = cb.dataset.item.split('|');
+    const list = state.lists.find(l => l.id === lid);
+    list.items.find(i => i.id === iid).done = cb.checked; saveList(list);
+  });
+  document.querySelectorAll('[data-del-item]').forEach(b => b.onclick = () => {
+    const [lid, iid] = b.dataset.delItem.split('|');
+    const list = state.lists.find(l => l.id === lid);
+    list.items = list.items.filter(i => i.id !== iid); saveList(list);
+  });
+  document.querySelectorAll('[data-add-item]').forEach(f => f.onsubmit = e => {
+    e.preventDefault();
+    const list = state.lists.find(l => l.id === f.dataset.addItem);
+    const text = f.querySelector('input').value.trim(); if (!text) return;
+    list.items.push({ id: Math.random().toString(16).slice(2, 10), text, done: false }); saveList(list);
+  });
+  document.querySelectorAll('[data-del-list]').forEach(b => b.onclick = async () => {
+    const list = state.lists.find(l => l.id === b.dataset.delList);
+    if (!confirm('Delete the "' + list.name + '" list?')) return;
+    await api('/api/lists/' + list.id, { method: 'DELETE' }); await refresh();
+  });
+}
+
+// ---------- meals ----------
+function renderMeals() {
+  const start = weekStartOf(mealWeek); const todayS = L.toISODate(new Date());
+  $('#meal-week-label').textContent = shortDate(start) + ' – ' + shortDate(L.addDays(start, 6));
+  $('#meals-body').innerHTML = '<div class="meals-grid">' + Array.from({ length: 7 }, (_, i) => {
+    const date = L.addDays(start, i); const meal = state.meals[date] || {};
+    return `<div class="meal-day ${date === todayS ? 'today' : ''}"><h3>${dowNames()[i]} ${L.parseDate(date).d}</h3>` +
+      ['breakfast', 'lunch', 'dinner'].map(slot => `
+        <div class="meal-slot"><div class="lbl">${slot}</div>
+        <button data-meal="${date}|${slot}">${esc(meal[slot] || '＋ Add')}</button></div>`).join('') + '</div>';
+  }).join('') + '</div>';
+  document.querySelectorAll('[data-meal]').forEach(b => b.onclick = () => {
+    const [date, slot] = b.dataset.meal.split('|');
+    const meal = Object.assign({ breakfast: '', lunch: '', dinner: '' }, state.meals[date]);
+    openModal(shortDate(date) + ' — ' + slot, `
+      <label>${slot[0].toUpperCase() + slot.slice(1)} <input id="f-meal" type="text" maxlength="200" value="${esc(meal[slot])}" placeholder="e.g. Chicken tacos"></label>`,
+      async () => {
+        meal[slot] = val('f-meal');
+        await api('/api/meals', { method: 'PUT', body: JSON.stringify(Object.assign({ date }, meal)) });
+        toast('Meal saved'); await refresh(); return true;
+      }, null);
+  });
+}
+
+// ---------- photos & screensaver ----------
+function renderPhotos() {
+  $('#photos-body').innerHTML = state.photos.length ? state.photos.map(p => `
+    <div class="photo-card"><img src="/uploads/${esc(p.filename)}" alt="${esc(p.name)}" loading="lazy">
+      <div class="bar"><span>${esc(p.name)}</span>
+      <button class="icon-btn" data-del-photo="${p.id}" aria-label="Delete photo">🗑️</button></div></div>`).join('')
+    : '<div class="empty">No photos yet. Add some family photos and they will play as the idle screensaver.</div>';
+  document.querySelectorAll('[data-del-photo]').forEach(b => b.onclick = async () => {
+    if (!confirm('Remove this photo from the board?')) return;
+    await api('/api/photos/' + b.dataset.delPhoto, { method: 'DELETE' }); await refresh();
+  });
+}
+let ssTimer = null, ssIndex = 0, idleTimer = null;
+function startScreensaver() {
+  const ss = $('#screensaver'); ss.classList.remove('hidden');
+  const img = $('#ss-img');
+  const todayS = L.toISODate(new Date());
+  const next = L.expandEvents(state.events, todayS, L.addDays(todayS, 7))[0];
+  $('#ss-next').textContent = next ? 'Next up: ' + next.title + (next.occDate === todayS
+    ? (next.allDay ? ' (today)' : ' today at ' + fmtTime(next.start)) : ' · ' + shortDate(next.occDate)) : '';
+  $('#ss-weather').textContent = ssWeatherText;
+  const show = () => {
+    if (state.photos.length) {
+      ss.classList.remove('no-photo'); img.classList.remove('hidden');
+      img.src = '/uploads/' + state.photos[ssIndex % state.photos.length].filename; ssIndex++;
+    } else { ss.classList.add('no-photo'); img.classList.add('hidden'); }
+    tickClock();
+  };
+  show(); clearInterval(ssTimer); ssTimer = setInterval(show, 12000);
+}
+function stopScreensaver() {
+  $('#screensaver').classList.add('hidden'); clearInterval(ssTimer); armIdle();
+}
+function armIdle() {
+  clearTimeout(idleTimer);
+  const mins = state ? state.settings.idleMinutes : 0;
+  if (mins > 0) idleTimer = setTimeout(startScreensaver, mins * 60000);
+}
+['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, () => {
+  if (!$('#screensaver').classList.contains('hidden')) stopScreensaver(); else armIdle();
+}, { passive: true }));
+
+// ---------- settings ----------
+function renderSettings() {
+  $('#members-body').innerHTML = state.members.map(m => `
+    <div class="member-row">${avatar(m)}<span class="nm">${esc(m.name)}</span>
+      <button class="icon-btn" data-edit-member="${m.id}" aria-label="Edit ${esc(m.name)}">✏️</button>
+      <button class="icon-btn" data-del-member="${m.id}" aria-label="Delete ${esc(m.name)}">🗑️</button></div>`).join('')
+    || '<p class="muted">No members yet.</p>';
+  document.querySelectorAll('[data-edit-member]').forEach(b => b.onclick = () => openMember(memberById(b.dataset.editMember)));
+  document.querySelectorAll('[data-del-member]').forEach(b => b.onclick = async () => {
+    const m = memberById(b.dataset.delMember);
+    if (!confirm('Remove ' + m.name + '? Their events and chores stay, unassigned.')) return;
+    await api('/api/members/' + m.id, { method: 'DELETE' }); await refresh();
+  });
+  $('#set-family').value = state.settings.familyName;
+  $('#set-weekstart').value = state.settings.weekStart;
+  $('#set-theme').value = state.settings.theme;
+  $('#set-idle').value = state.settings.idleMinutes;
+  $('#weather-current').textContent = state.settings.weatherPlace
+    ? 'Showing weather for: ' + state.settings.weatherPlace : 'Weather is off.';
+  renderPeople();
+}
+async function renderPeople() {
+  $('#account-line').textContent = meUser
+    ? 'Logged in as ' + meUser.username + (meUser.role === 'admin' ? ' — admin' : '')
+    : '';
+  const body = $('#people-body');
+  if (!meUser || meUser.role !== 'admin') {
+    body.innerHTML = '<p class="muted">New people register on the login screen; the admin approves them before they can log in.</p>';
+    return;
+  }
+  let people = [];
+  try { people = (await api('/api/users')).users; } catch (_) { return; }
+  pendingCount = people.filter(u => u.status === 'pending').length;
+  renderPendingBadge();
+  const row = u => `
+    <div class="person-row">
+      <div class="who"><div class="nm">${esc(u.username)} ${u.role === 'admin' ? '<span class="person-tag">ADMIN</span>' : ''}${u.status === 'pending' ? '<span class="person-tag waiting">WAITING</span>' : ''}</div>
+      <div class="em">registered ${esc((u.createdAt || '').slice(0, 10))}</div></div>
+      ${u.status === 'pending' ? `<button class="btn primary" data-approve="${u.id}">Approve</button>` : ''}
+      ${u.id !== meUser.id ? `<button class="btn danger-ghost" data-remove-user="${u.id}">${u.status === 'pending' ? 'Reject' : 'Remove'}</button>` : ''}
+    </div>`;
+  const pending = people.filter(u => u.status === 'pending');
+  const approved = people.filter(u => u.status === 'approved');
+  body.innerHTML =
+    (pending.length ? '<p><strong>Waiting for your approval:</strong></p>' + pending.map(row).join('') : '<p class="muted">Nobody is waiting for approval. Share the board link — people register, then you approve them here.</p>') +
+    '<p style="margin-top:.8rem"><strong>Can log in:</strong></p>' + approved.map(row).join('');
+  body.querySelectorAll('[data-approve]').forEach(b => b.onclick = async () => {
+    await api('/api/users/' + b.dataset.approve + '/approve', { method: 'POST' });
+    toast('Approved — they can log in now'); renderPeople();
+  });
+  body.querySelectorAll('[data-remove-user]').forEach(b => b.onclick = async () => {
+    const u = people.find(x => x.id === b.dataset.removeUser);
+    if (!confirm((u.status === 'pending' ? 'Reject ' : 'Remove ') + u.username + '?' + (u.status === 'approved' ? ' They will no longer be able to log in.' : ''))) return;
+    await api('/api/users/' + u.id, { method: 'DELETE' });
+    toast(u.status === 'pending' ? 'Rejected' : 'Removed'); renderPeople();
+  });
+}
+const PALETTE = ['#e4572e', '#2e86ab', '#7b5ea7', '#2a9d5c', '#d9930d', '#c94f7c', '#3a7ca5', '#6a994e'];
+function openMember(m) {
+  const color = m ? m.color : PALETTE[state.members.length % PALETTE.length];
+  openModal(m ? 'Edit member' : 'Add family member', `
+    <label>Name <input id="f-name" type="text" maxlength="60" value="${esc(m ? m.name : '')}" required placeholder="e.g. Mia"></label>
+    <label>Color <span class="row" style="align-items:center">
+      <input id="f-color" type="color" value="${esc(color)}">
+      ${PALETTE.map(c => `<button type="button" class="avatar" data-color="${c}" style="background:${c};width:44px;height:44px;border:0;cursor:pointer" aria-label="Pick color ${c}"></button>`).join('')}
+    </span></label>`,
+    async () => {
+      const payload = { name: val('f-name'), color: val('f-color') };
+      try {
+        if (m) await api('/api/members/' + m.id, { method: 'PUT', body: JSON.stringify(payload) });
+        else await api('/api/members', { method: 'POST', body: JSON.stringify(payload) });
+        toast('Member saved'); await refresh(); return true;
+      } catch (err) { toast(err.message); return false; }
+    }, null);
+  document.querySelectorAll('[data-color]').forEach(b => b.onclick = () => { $('#f-color').value = b.dataset.color; });
+}
+
+// ---------- wiring ----------
+// Full screen toggle on the main screen (wall-tablet friendly). Hidden where
+// the browser does not support element full screen (e.g. iPhone Safari —
+// there, Add to Home Screen gives a full-screen app instead).
+(function initFullscreen() {
+  const btn = $('#fullscreen-toggle');
+  if (!document.fullscreenEnabled || !document.documentElement.requestFullscreen) {
+    btn.classList.add('hidden');
+    return;
+  }
+  const sync = () => {
+    const on = !!document.fullscreenElement;
+    $('#fullscreen-label').textContent = on ? 'Exit full screen' : 'Full screen';
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = on ? 'Exit full screen' : 'Toggle full screen';
+  };
+  btn.onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch (_) { toast('Full screen is not available in this browser'); }
+    sync();
+  };
+  document.addEventListener('fullscreenchange', sync);
+  sync();
+})();
+document.querySelectorAll('.navbtn').forEach(b => b.onclick = () => { view = b.dataset.view; renderAll(); });
+document.querySelectorAll('[data-cal]').forEach(b => b.onclick = () => { calMode = b.dataset.cal; renderCalendar(); });
+$('#cal-prev').onclick = () => moveCursor(-1);
+$('#cal-next').onclick = () => moveCursor(1);
+$('#cal-today').onclick = () => { cursor = L.toISODate(new Date()); renderCalendar(); };
+$('#event-add').onclick = () => openEvent(null, calMode === 'day' ? cursor : L.toISODate(new Date()));
+$('#chore-prev').onclick = () => { choreDate = L.addDays(choreDate, -1); renderChores(); };
+$('#chore-next').onclick = () => { choreDate = L.addDays(choreDate, 1); renderChores(); };
+$('#chore-today').onclick = () => { choreDate = L.toISODate(new Date()); renderChores(); };
+$('#chore-add').onclick = () => openChore(null);
+$('#list-add').onclick = () => openModal('New list',
+  '<label>List name <input id="f-name" type="text" maxlength="80" placeholder="e.g. Groceries" required></label>',
+  async () => { await api('/api/lists', { method: 'POST', body: JSON.stringify({ name: val('f-name') }) }); await refresh(); return true; }, null);
+$('#meal-prev').onclick = () => { mealWeek = L.addDays(mealWeek, -7); renderMeals(); };
+$('#meal-next').onclick = () => { mealWeek = L.addDays(mealWeek, 7); renderMeals(); };
+$('#meal-today').onclick = () => { mealWeek = L.toISODate(new Date()); renderMeals(); };
+$('#member-add').onclick = () => openMember(null);
+$('#slideshow-now').onclick = startScreensaver;
+// Phone photos are often over the server's 8 MB cap (and iPhones shoot HEIC),
+// so shrink big pictures in the browser before uploading: max 1920px, JPEG.
+// This also strips location metadata. Small JPG/PNG/WebP/GIF go up as-is.
+async function preparePhoto(file) {
+  const supported = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type);
+  if (supported && file.size <= 2 * 1024 * 1024) return { blob: file, name: file.name };
+  let bmp = null;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (_) {
+    try { bmp = await createImageBitmap(file); } catch (_) { bmp = null; }
+  }
+  if (!bmp) {
+    if (supported && file.size <= 8 * 1024 * 1024) return { blob: file, name: file.name };
+    throw new Error(file.size > 8 * 1024 * 1024
+      ? 'over 8 MB and this browser could not shrink it'
+      : 'this browser cannot read that format (try JPG)');
+  }
+  const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bmp.width * scale));
+  canvas.height = Math.max(1, Math.round(bmp.height * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  if (bmp.close) bmp.close();
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85));
+  if (!blob) throw new Error('could not prepare this picture');
+  return { blob, name: file.name.replace(/\.[^.]+$/, '') + '.jpg' };
+}
+$('#photo-input').onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  toast(files.length === 1 ? 'Adding photo…' : 'Adding ' + files.length + ' photos…', 60000);
+  let added = 0;
+  const failed = [];
+  for (const file of files) {
+    try {
+      const prepared = await preparePhoto(file);
+      const r = await fetch('/api/photos?name=' + encodeURIComponent(prepared.name), { method: 'POST', body: prepared.blob });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Upload failed');
+      added++;
+    } catch (err) { failed.push(file.name + ' (' + err.message + ')'); }
+  }
+  await refresh();
+  // Honest summary: never say "added" for pictures that did not make it.
+  if (added && !failed.length) toast(added === 1 ? 'Photo added' : added + ' photos added');
+  else if (added) toast(added + (added === 1 ? ' photo' : ' photos') + ' added. Could not add: ' + failed.join('; '), 9000);
+  else toast('No photos added. Could not add: ' + failed.join('; '), 9000);
+};
+$('#settings-save').onclick = async () => {
+  await api('/api/settings', { method: 'PUT', body: JSON.stringify({
+    familyName: val('set-family'), weekStart: val('set-weekstart'), theme: val('set-theme'),
+    idleMinutes: Number(val('set-idle')) }) });
+  toast('Settings saved'); await refresh(); armIdle(); loadWeather();
+};
+$('#weather-search').onclick = async () => {
+  const q = val('set-weather').trim(); if (!q) return;
+  const box = $('#weather-results'); box.innerHTML = '<p class="muted">Searching…</p>';
+  try {
+    const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&format=json&name=' + encodeURIComponent(q));
+    const d = await r.json();
+    if (!d.results || !d.results.length) { box.innerHTML = '<p class="muted">No place found — try a city name or ZIP.</p>'; return; }
+    box.innerHTML = d.results.map((p, i) => `<button class="btn" data-place="${i}" style="margin:.25rem .25rem 0 0">📍 ${esc(p.name)}${p.admin1 ? ', ' + esc(p.admin1) : ''}${p.country_code ? ' (' + esc(p.country_code) + ')' : ''}</button>`).join('');
+    box.querySelectorAll('[data-place]').forEach(b => b.onclick = async () => {
+      const p = d.results[Number(b.dataset.place)];
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({
+        weatherPlace: p.name + (p.admin1 ? ', ' + p.admin1 : ''), weatherLat: p.latitude, weatherLon: p.longitude }) });
+      toast('Weather set'); box.innerHTML = ''; await refresh(); loadWeather();
+    });
+  } catch (_) { box.innerHTML = '<p class="muted">Could not reach the weather service. Check the internet connection and try again.</p>'; }
+};
+$('#weather-clear').onclick = async () => {
+  await api('/api/settings', { method: 'PUT', body: JSON.stringify({ weatherPlace: '', weatherLat: null, weatherLon: null }) });
+  weatherText = ''; ssWeatherText = ''; currentWeather = null; $('#weather').textContent = ''; $('#ss-weather').textContent = '';
+  await refresh(); loadWeather();
+};
+$('#ics-input').onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    const r = await fetch('/api/import.ics', { method: 'POST', body: await file.text() });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Import failed');
+    toast('Imported ' + d.imported + ' event' + (d.imported === 1 ? '' : 's')); await refresh();
+  } catch (err) { toast(err.message); }
+  e.target.value = '';
+};
+$('#json-input').onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  if (!confirm('Restore this backup? It replaces the current board data.')) { e.target.value = ''; return; }
+  try {
+    const r = await fetch('/api/import.json', { method: 'POST', body: await file.text(), headers: { 'Content-Type': 'application/json' } });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Restore failed');
+    toast('Backup restored'); await refresh(); loadWeather();
+  } catch (err) { toast(err.message); }
+  e.target.value = '';
+};
+$('#demo-clear').onclick = async () => {
+  if (!confirm('Clear all demo data? Members, events, chores, lists and meals are removed so you can add your real family.')) return;
+  await api('/api/demo/clear', { method: 'POST' }); memberFilter = null;
+  toast('Demo cleared — add your family members to begin'); await refresh(); loadWeather();
+};
+$('#reset-all').onclick = async () => {
+  if (!confirm('Delete EVERYTHING (members, events, chores, lists, meals, photos) and start fresh?')) return;
+  if (!confirm('Really sure? This cannot be undone. Download a backup first if in doubt.')) return;
+  await api('/api/reset', { method: 'POST' }); memberFilter = null;
+  toast('Fresh start'); await refresh(); loadWeather();
+};
+$('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.reload(); };
+
+// ---------- login & boot ----------
+function showLogin(setupNeeded) {
+  $('#login').classList.remove('hidden'); $('#app').classList.add('hidden');
+  if (setupNeeded) {
+    // No admin yet: the first account created becomes the admin.
+    $('#login-intro').textContent = 'Welcome! Create the admin account to get started. You will approve everyone else who registers.';
+    $('#login-tabs').classList.add('hidden');
+    $('#login-form').classList.add('hidden');
+    $('#register-form').classList.remove('hidden');
+    $('#reg-submit').textContent = 'Create admin account';
+    $('#reg-note').textContent = 'Do this yourself before sharing the link — the first account is the admin.';
+  }
+}
+function showAuthTab(which) {
+  $('#tab-login').classList.toggle('active', which === 'login');
+  $('#tab-register').classList.toggle('active', which === 'register');
+  $('#login-form').classList.toggle('hidden', which !== 'login');
+  $('#register-form').classList.toggle('hidden', which !== 'register');
+  $('#login-error').textContent = ''; $('#login-ok').textContent = '';
+}
+$('#tab-login').onclick = () => showAuthTab('login');
+$('#tab-register').onclick = () => showAuthTab('register');
+async function enterBoard(user) {
+  meUser = user;
+  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  await refresh(); loadWeather(); armIdle();
+  if (params.get('screensaver') === '1') startScreensaver();
+}
+$('#login-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#login-error').textContent = ''; $('#login-ok').textContent = '';
+  const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: $('#login-username').value, password: $('#login-password').value }) });
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) enterBoard(d.user);
+  else $('#login-error').textContent = d.error || 'Login failed — try again.';
+});
+$('#register-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#login-error').textContent = ''; $('#login-ok').textContent = '';
+  const r = await fetch('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: $('#reg-username').value, password: $('#reg-password').value }) });
+  const d = await r.json().catch(() => ({}));
+  if (r.ok && d.admin) { toast('Admin account created — welcome!'); enterBoard(d.user); }
+  else if (r.ok) {
+    showAuthTab('login');
+    $('#login-ok').textContent = 'Registered! Your account is waiting for the admin to approve it. Once approved, log in here.';
+    $('#login-username').value = $('#reg-username').value;
+  } else $('#login-error').textContent = d.error || 'Registration failed — try again.';
+});
+(async function boot() {
+  tickClock(); setInterval(tickClock, 1000);
+  const me = await (await fetch('/api/me')).json().catch(() => ({}));
+  meUser = me.user || null;
+  pendingCount = me.pendingCount || 0; renderPendingBadge();
+  setInterval(() => { if (meUser && $('#screensaver').classList.contains('hidden') && !$('#modal').open) refresh(); }, 60000);
+  setInterval(() => { if (meUser) loadWeather(); }, 30 * 60000);
+  if (!meUser) { showLogin(me.setupNeeded); return; }
+  $('#app').classList.remove('hidden');
+  await refresh(); loadWeather(); armIdle();
+  if (params.get('screensaver') === '1') startScreensaver();
+})();
