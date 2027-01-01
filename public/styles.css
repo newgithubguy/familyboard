@@ -192,6 +192,8 @@ dialog::backdrop{background:rgba(30,20,10,.55)}
 html[data-theme="sunny"] .login-eyebrow,html[data-theme="sunnysky"] .login-eyebrow{color:var(--muted)}
 .login-features h2{font-size:clamp(2rem,4.4vw,3.35rem);line-height:1.05;letter-spacing:-.025em;max-width:12ch}
 .login-features-intro{color:var(--muted);font-size:1.08rem;line-height:1.55;max-width:62ch;margin:.85rem 0 1.35rem}
+.login-video{margin:0 0 1.35rem}
+.login-video-btn{min-height:52px;padding:.7rem 1.4rem;font-size:1.05rem;border-radius:999px}
 .feature-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.8rem}
 .feature-card{background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:var(--shadow);padding:1rem;min-width:0}
 .feature-icon{font-size:1.65rem;line-height:1;margin-bottom:.55rem}

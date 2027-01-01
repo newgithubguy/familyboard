@@ -1,4 +1,4 @@
-# FamilyBoard v1.3.1 — your own Skylight-style family calendar
+# FamilyBoard v1.3.2 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -6,6 +6,8 @@ shared lists, a meal planner, a photo-frame screensaver, and optional weather.
 It is *Skylight-style* — it is not made by or affiliated with Skylight, and
 there is no subscription and no cloud account. Your data lives in a Docker
 volume on your own machine.
+
+▶ **Watch the demo video:** https://youtu.be/_eegzHyrQkY
 
 **First boot:** open the board and **create your board** (username, password,
 board name). You are its **owner**. It seeds clearly-labeled **demo data**
@@ -22,6 +24,10 @@ until you approve them. As owner you approve, reject and remove people, and
 can generate a new invite code anytime (the old one stops working).
 
 ## What's new
+
+- **v1.3.2** — the pre-login page now links to the **demo video**
+  (https://youtu.be/_eegzHyrQkY) with a "Watch the demo video" button
+  above the board screenshot.
 
 - **v1.3.1** — **photo limits to save disk space**: each board holds at most
   **20 photos**, and each uploaded photo may be at most **5 MB** (big phone
@@ -56,7 +62,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 
    ```bash
    cd ~/familyboard          # <-- the folder containing Dockerfile
-   docker build -t familyboard:1.3.1 .
+   docker build -t familyboard:1.3.2 .
    ```
 
 2. In Dockhand, create a new stack named `familyboard` and paste in the
@@ -88,10 +94,10 @@ idle (minutes are set in Settings).
 
 ```bash
 cd ~/familyboard            # <-- folder containing Dockerfile
-docker build -t familyboard:1.3.1 .
+docker build -t familyboard:1.3.2 .
 docker run -d --name familyboard --restart unless-stopped \
   -p 8090:3000 -e TZ=America/New_York \
-  -v familyboard_data:/data familyboard:1.3.1
+  -v familyboard_data:/data familyboard:1.3.2
 ```
 
 Then open http://localhost:8090 (or the host's LAN address + `:8090`).
