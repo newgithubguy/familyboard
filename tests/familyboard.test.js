@@ -121,6 +121,28 @@ test('first boot seeds labeled demo data', async () => {
   assert.strictEqual(body.settings.weatherPlace, 'Frederick, MD (demo)');
   assert.strictEqual(body.settings.theme, 'sunny'); // bright and cheery default
 });
+test('pre-login page shows board screenshot and feature showcase', async () => {
+  const home = await fetch(base + '/'); // no cookie: logged out
+  assert.strictEqual(home.status, 200);
+  const html = await home.text();
+  assert.match(html, /id="login-form"/);
+  assert.match(html, /Create my board/);
+  assert.match(html, /Join a board/);
+  assert.match(html, /board-preview\.svg/);
+  assert.match(html, /alt="Screenshot of the FamilyBoard calendar/);
+  for (const feature of ['Family calendar', 'Chores &amp; stars', 'Shared lists',
+    'Meal planner', 'Photo frame', 'Weather at a glance', 'Your own board',
+    'Calendar import/export', 'Runs at home']) {
+    assert.ok(html.includes(feature), 'login page should showcase: ' + feature);
+  }
+  // Screenshot sits above the feature grid, and the asset is served pre-login.
+  assert.ok(html.indexOf('board-preview.svg') < html.indexOf('feature-grid'));
+  const img = await fetch(base + '/board-preview.svg');
+  assert.strictEqual(img.status, 200);
+  assert.match(img.headers.get('content-type'), /image\/svg\+xml/);
+  const svg = await img.text();
+  assert.match(svg, /data:image\/webp;base64,/); // optimized screenshot embedded in the SVG asset
+});
 test('event CRUD', async () => {
   const created = await post('/api/events', { title: 'Test event', date: '2026-12-30', start: '09:00', end: '10:00', memberIds: [] });
   assert.strictEqual(created.status, 201);
@@ -205,10 +227,42 @@ test('multiple photos upload and all show; oversize gets a clear 413', async () 
   const { body } = await api('/api/state');
   assert.strictEqual(body.photos.length, 3);
   assert.deepStrictEqual(body.photos.map(p => p.name), ['one.png', 'two.png', 'three.png']);
-  const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(8 * 1024 * 1024)]);
+  const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(5 * 1024 * 1024)]);
   const tooBig = await fetch(base + '/api/photos?name=big.jpg', { method: 'POST', body: big, headers: { Cookie: adminCookie } });
   assert.strictEqual(tooBig.status, 413);
-  assert.match((await tooBig.json()).error, /over 8 MB/);
+  assert.match((await tooBig.json()).error, /over 5 MB/);
+  for (const id of ids) await api('/api/photos/' + id, { method: 'DELETE' });
+});
+test('photo size boundary: exactly 5 MB ok, 5 MB + 1 byte rejected', async () => {
+  const header = Buffer.from([0xff, 0xd8, 0xff]);
+  const exact = Buffer.concat([header, Buffer.alloc(5 * 1024 * 1024 - header.length)]);
+  const ok = await fetch(base + '/api/photos?name=exact.jpg', { method: 'POST', body: exact, headers: { Cookie: adminCookie } });
+  assert.strictEqual(ok.status, 201);
+  const photo = await ok.json();
+  await api('/api/photos/' + photo.id, { method: 'DELETE' });
+  const over = Buffer.concat([exact, Buffer.alloc(1)]);
+  const tooBig = await fetch(base + '/api/photos?name=over.jpg', { method: 'POST', body: over, headers: { Cookie: adminCookie } });
+  assert.strictEqual(tooBig.status, 413);
+  assert.match((await tooBig.json()).error, /over 5 MB/);
+});
+test('photo count limit: 20th photo ok, 21st rejected until one is deleted', async () => {
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+  const ids = [];
+  for (let i = 1; i <= 20; i++) {
+    const r = await fetch(base + '/api/photos?name=p' + i + '.png', { method: 'POST', body: png, headers: { Cookie: adminCookie } });
+    assert.strictEqual(r.status, 201, 'photo ' + i + ' of 20 should be accepted');
+    ids.push((await r.json()).id);
+  }
+  const extra = await fetch(base + '/api/photos?name=p21.png', { method: 'POST', body: png, headers: { Cookie: adminCookie } });
+  assert.strictEqual(extra.status, 409);
+  assert.match((await extra.json()).error, /already has 20 photos \(the limit is 20\)/);
+  const { body } = await api('/api/state');
+  assert.strictEqual(body.photos.length, 20); // nothing deleted, nothing added
+  // Deleting one frees a slot.
+  await api('/api/photos/' + ids.pop(), { method: 'DELETE' });
+  const again = await fetch(base + '/api/photos?name=p21.png', { method: 'POST', body: png, headers: { Cookie: adminCookie } });
+  assert.strictEqual(again.status, 201);
+  ids.push((await again.json()).id);
   for (const id of ids) await api('/api/photos/' + id, { method: 'DELETE' });
 });
 test('color scheme settings: new schemes save, bogus scheme ignored', async () => {

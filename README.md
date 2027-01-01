@@ -1,4 +1,4 @@
-# FamilyBoard v1.3.0 — your own Skylight-style family calendar
+# FamilyBoard v1.3.1 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -23,6 +23,17 @@ can generate a new invite code anytime (the old one stops working).
 
 ## What's new
 
+- **v1.3.1** — **photo limits to save disk space**: each board holds at most
+  **20 photos**, and each uploaded photo may be at most **5 MB** (big phone
+  photos are still shrunk in the browser first, so this rarely bites).
+  Boards that already have more than 20 photos keep them all — nothing is
+  deleted — but new uploads are blocked until enough photos are removed to
+  get under the limit. The pre-login main page also now shows what
+  FamilyBoard does before anyone signs in: a screenshot of the demo board
+  above a feature showcase (calendar, chores, lists, meals, photo frame,
+  weather, multi-account boards, .ics import/export, self-hosted), beside
+  the log in / create / join card.
+
 - **v1.3.0** — **multi-account**: every account gets its own isolated board
   with up to **10 users**; the account creator is the owner and controls
   access via an invite code + approval (Settings → People & approvals).
@@ -45,7 +56,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 
    ```bash
    cd ~/familyboard          # <-- the folder containing Dockerfile
-   docker build -t familyboard:1.3.0 .
+   docker build -t familyboard:1.3.1 .
    ```
 
 2. In Dockhand, create a new stack named `familyboard` and paste in the
@@ -77,10 +88,10 @@ idle (minutes are set in Settings).
 
 ```bash
 cd ~/familyboard            # <-- folder containing Dockerfile
-docker build -t familyboard:1.3.0 .
+docker build -t familyboard:1.3.1 .
 docker run -d --name familyboard --restart unless-stopped \
   -p 8090:3000 -e TZ=America/New_York \
-  -v familyboard_data:/data familyboard:1.3.0
+  -v familyboard_data:/data familyboard:1.3.1
 ```
 
 Then open http://localhost:8090 (or the host's LAN address + `:8090`).
@@ -163,9 +174,12 @@ Outlook calendars.
   daily chore today does not check it tomorrow.
 - **Lists** — as many as you like (Groceries, To-do…), add/check/remove.
 - **Meals** — breakfast/lunch/dinner for each day of the week.
-- **Photos** — upload family photos, as many at once as you like; big phone
-  photos are shrunk in the browser before uploading (max 1920px JPEG, which
-  also strips location metadata), so the server's 8 MB cap rarely bites.
+- **Photos** — upload family photos, as many at once as you like, up to
+  **20 photos per board** and **5 MB per photo** (limits that keep disk use
+  in check). Big phone photos are shrunk in the browser before uploading
+  (max 1920px JPEG, which also strips location metadata), so the 5 MB cap
+  rarely bites. A board already over 20 photos keeps them; new uploads wait
+  until some are deleted.
   HEIC works where the browser can read it (Safari). The result message
   counts what was added and names anything that could not be. They play as
   the idle screensaver with clock, weather and next event overlaid. No

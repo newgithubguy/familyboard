@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FamilyBoard — Family Calendar</title>
 <meta name="description" content="A Skylight-style family calendar, chores, lists and meals board for a kitchen wall tablet.">
-<link rel="icon" href="icon.svg?v=1.3.0" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest?v=1.3.0">
+<link rel="icon" href="icon.svg?v=1.3.1" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest?v=1.3.1">
 <meta name="theme-color" content="#fdf6ec">
-<script src="theme-init.js?v=1.3.0"></script>
-<link rel="stylesheet" href="styles.css?v=1.3.0">
+<script src="theme-init.js?v=1.3.1"></script>
+<link rel="stylesheet" href="styles.css?v=1.3.1">
 </head>
 <body>
 <div id="login" class="login hidden">
+ <div class="login-shell">
   <div class="login-card">
     <div class="login-logo" aria-hidden="true">🗓️</div>
     <h1>FamilyBoard</h1>
@@ -41,12 +42,70 @@
     <p id="login-error" class="error" role="alert"></p>
     <p id="login-ok" class="login-ok" role="status"></p>
   </div>
+
+  <section class="login-features" aria-labelledby="login-features-title">
+    <p class="login-eyebrow">Your family, organized</p>
+    <h2 id="login-features-title">Everything your family needs, on one board</h2>
+    <p class="login-features-intro">FamilyBoard turns a kitchen tablet, phone, or computer into a shared family command center — without a subscription or cloud account.</p>
+    <figure class="board-preview">
+      <img src="board-preview.svg?v=1.3.1" width="1100" height="688" alt="Screenshot of the FamilyBoard calendar showing a color-coded month view for the demo family, with chores, lists, meals, and photos in the navigation">
+      <figcaption>The board at a glance — calendar, chores, lists, meals, and photos for the whole family.</figcaption>
+    </figure>
+    <div class="feature-grid">
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">📅</div>
+        <h3>Family calendar</h3>
+        <p>Month, week, and day views, color-coded by person, with recurring events.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">⭐</div>
+        <h3>Chores &amp; stars</h3>
+        <p>Daily and weekly chores everyone can check off, with stars tallied for each person.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">🛒</div>
+        <h3>Shared lists</h3>
+        <p>Groceries, errands, and to-dos that stay in sync for the whole household.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">🍽️</div>
+        <h3>Meal planner</h3>
+        <p>Plan breakfast, lunch, and dinner for the week so “what’s for dinner?” is already answered.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">🖼️</div>
+        <h3>Photo frame</h3>
+        <p>Up to 20 favorite photos become a slideshow screensaver when the board is idle.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">🌤️</div>
+        <h3>Weather at a glance</h3>
+        <p>Local weather plus sunrise and sunset times, right beside the clock.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">👨‍👩‍👧‍👦</div>
+        <h3>Your own board</h3>
+        <p>Up to 10 users per board. The owner shares an invite code and approves everyone who joins.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">🔁</div>
+        <h3>Calendar import/export</h3>
+        <p>Move events in and out with standard .ics calendar files.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true">🏠</div>
+        <h3>Runs at home</h3>
+        <p>One small container you run yourself. Your family’s data stays in your own volume.</p>
+      </article>
+    </div>
+  </section>
+ </div>
 </div>
 
 <div id="app" class="hidden">
   <header class="topbar">
     <div class="brand">
-      <img src="icon.svg?v=1.3.0" alt="" class="brand-icon">
+      <img src="icon.svg?v=1.3.1" alt="" class="brand-icon">
       <div>
         <div id="family-name" class="family-name">FamilyBoard</div>
         <div id="demo-badge" class="demo-badge hidden">Demo data — clear it in Settings</div>
@@ -133,7 +192,7 @@
         </label>
         <button id="slideshow-now" class="btn">▶ Start slideshow</button>
       </div>
-      <p class="muted">Photos show as a screensaver when the board is idle (set the minutes in Settings). Tap anywhere to wake it. Pick as many as you like — big phone photos are shrunk automatically before uploading.</p>
+      <p class="muted">Photos show as a screensaver when the board is idle (set the minutes in Settings). Tap anywhere to wake it. Each board holds up to 20 photos, 5 MB each at most — big phone photos are shrunk automatically before uploading.</p>
       <div id="photos-body" class="photos-grid"></div>
     </section>
 
@@ -203,13 +262,13 @@
         </div>
         <div class="card">
           <h3>About</h3>
-          <p>FamilyBoard <strong>v1.3.0</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
+          <p>FamilyBoard <strong>v1.3.1</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
           <p class="muted">Google/Outlook account sync, notifications, and editing a single occurrence of a recurring event are deferred for a later version. Use .ics import/export to move events today.</p>
         </div>
       </div>
     </section>
   </main>
-  <footer class="footer">FamilyBoard v1.3.0 · Your data stays in your container's <code>/data</code> volume</footer>
+  <footer class="footer">FamilyBoard v1.3.1 · Your data stays in your container's <code>/data</code> volume</footer>
 </div>
 
 <div id="screensaver" class="screensaver hidden" role="button" aria-label="Screensaver — tap to wake">
@@ -235,7 +294,7 @@
 
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="logic.js?v=1.3.0"></script>
-<script src="app.js?v=1.3.0"></script>
+<script src="logic.js?v=1.3.1"></script>
+<script src="app.js?v=1.3.1"></script>
 </body>
 </html>

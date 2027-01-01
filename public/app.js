@@ -560,7 +560,7 @@ $('#meal-next').onclick = () => { mealWeek = L.addDays(mealWeek, 7); renderMeals
 $('#meal-today').onclick = () => { mealWeek = L.toISODate(new Date()); renderMeals(); };
 $('#member-add').onclick = () => openMember(null);
 $('#slideshow-now').onclick = startScreensaver;
-// Phone photos are often over the server's 8 MB cap (and iPhones shoot HEIC),
+// Phone photos are often over the server's 5 MB cap (and iPhones shoot HEIC),
 // so shrink big pictures in the browser before uploading: max 1920px, JPEG.
 // This also strips location metadata. Small JPG/PNG/WebP/GIF go up as-is.
 async function preparePhoto(file) {
@@ -572,9 +572,9 @@ async function preparePhoto(file) {
     try { bmp = await createImageBitmap(file); } catch (_) { bmp = null; }
   }
   if (!bmp) {
-    if (supported && file.size <= 8 * 1024 * 1024) return { blob: file, name: file.name };
-    throw new Error(file.size > 8 * 1024 * 1024
-      ? 'over 8 MB and this browser could not shrink it'
+    if (supported && file.size <= 5 * 1024 * 1024) return { blob: file, name: file.name };
+    throw new Error(file.size > 5 * 1024 * 1024
+      ? 'over 5 MB and this browser could not shrink it'
       : 'this browser cannot read that format (try JPG)');
   }
   const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
@@ -587,6 +587,7 @@ async function preparePhoto(file) {
   if (bmp.close) bmp.close();
   const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85));
   if (!blob) throw new Error('could not prepare this picture');
+  if (blob.size > 5 * 1024 * 1024) throw new Error('over 5 MB even after shrinking');
   return { blob, name: file.name.replace(/\.[^.]+$/, '') + '.jpg' };
 }
 $('#photo-input').onchange = async e => {
@@ -597,6 +598,11 @@ $('#photo-input').onchange = async e => {
   let added = 0;
   const failed = [];
   for (const file of files) {
+    // Client-side heads-up for the 20-photo board limit (server enforces it too).
+    if (state.photos.length + added >= 20) {
+      failed.push(file.name + ' (board already has 20 photos, the limit — delete one first)');
+      continue;
+    }
     try {
       const prepared = await preparePhoto(file);
       const r = await fetch('/api/photos?name=' + encodeURIComponent(prepared.name), { method: 'POST', body: prepared.blob });

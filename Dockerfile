@@ -1,4 +1,4 @@
-# FamilyBoard v1.3.0 — zero-dependency Node app, tiny image, no build step.
+# FamilyBoard v1.3.1 — zero-dependency Node app, tiny image, no build step.
 FROM node:22-alpine
 WORKDIR /app
 COPY server.js ./

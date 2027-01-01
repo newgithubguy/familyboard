@@ -2,7 +2,7 @@
 # Build the image first (README step 1), or point `build:` at the extracted folder.
 services:
   familyboard:
-    image: familyboard:1.3.0
+    image: familyboard:1.3.1
     container_name: familyboard
     restart: unless-stopped
     ports:

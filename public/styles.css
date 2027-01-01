@@ -184,8 +184,36 @@ dialog::backdrop{background:rgba(30,20,10,.55)}
 .modal-actions{display:flex;gap:.6rem;align-items:center;margin-top:1.1rem;flex-wrap:wrap}
 .member-pick{display:flex;gap:.5rem;flex-wrap:wrap;margin:.4rem 0}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:.8rem 1.3rem;border-radius:999px;font-weight:700;z-index:60;box-shadow:var(--shadow);max-width:92vw;text-align:center}
-.login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1rem}
-.login-card{background:var(--surface);border:1px solid var(--border);border-radius:24px;box-shadow:var(--shadow);padding:2rem;width:min(420px,94vw);text-align:center}
+.login{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:clamp(1rem,3vw,2.5rem);background:radial-gradient(900px 560px at 18% 8%,var(--today),transparent 62%),linear-gradient(160deg,var(--surface2),var(--bg) 58%)}
+.login-shell{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,420px);gap:clamp(1.5rem,4vw,3.5rem);align-items:center;width:min(1180px,100%);margin:auto}
+.login-features{grid-column:1;grid-row:1;min-width:0}
+.login-card{grid-column:2;grid-row:1;background:var(--surface);border:1px solid var(--border);border-radius:24px;box-shadow:var(--shadow);padding:2rem;width:100%;text-align:center}
+.login-eyebrow{margin:0 0 .45rem;color:var(--accent);font-size:.82rem;font-weight:900;letter-spacing:.13em;text-transform:uppercase}
+html[data-theme="sunny"] .login-eyebrow,html[data-theme="sunnysky"] .login-eyebrow{color:var(--muted)}
+.login-features h2{font-size:clamp(2rem,4.4vw,3.35rem);line-height:1.05;letter-spacing:-.025em;max-width:12ch}
+.login-features-intro{color:var(--muted);font-size:1.08rem;line-height:1.55;max-width:62ch;margin:.85rem 0 1.35rem}
+.feature-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.8rem}
+.feature-card{background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:var(--shadow);padding:1rem;min-width:0}
+.feature-icon{font-size:1.65rem;line-height:1;margin-bottom:.55rem}
+.feature-card h3{font-size:1rem;margin:0 0 .35rem}
+.feature-card p{color:var(--muted);font-size:.92rem;line-height:1.45;margin:0}
+.board-preview{margin:0 0 1.1rem}
+.board-preview img{display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow);background:var(--surface)}
+.board-preview figcaption{color:var(--muted);font-size:.9rem;font-weight:600;text-align:center;margin-top:.55rem}
+@media (max-width:980px){
+  .login{align-items:flex-start}
+  .login-shell{grid-template-columns:minmax(0,640px);justify-content:center;gap:2rem}
+  .login-card{grid-column:1;grid-row:1}
+  .login-features{grid-column:1;grid-row:2}
+  .login-features h2{max-width:none}
+  .feature-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:560px){
+  .login{padding:.75rem}
+  .login-card{padding:1.35rem 1.1rem}
+  .login-features h2{font-size:2rem}
+  .feature-grid{grid-template-columns:1fr}
+}
 .login-logo{font-size:3.2rem}
 .login-card .big{width:100%;min-height:56px;font-size:1.1rem;margin-top:.8rem}
 .login-card form{display:flex;flex-direction:column;gap:.6rem;margin-top:.8rem}

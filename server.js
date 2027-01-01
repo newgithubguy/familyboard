@@ -13,8 +13,10 @@ const UPLOADS = path.join(DATA_DIR, 'uploads');
 const ACCOUNTS_DIR = path.join(DATA_DIR, 'accounts');
 const LEGACY_DB_FILE = path.join(DATA_DIR, 'familyboard.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const MAX_USERS_PER_ACCOUNT = 10;
+const MAX_PHOTOS_PER_BOARD = 20; // per board/account, to save disk space
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB per uploaded photo
 fs.mkdirSync(UPLOADS, { recursive: true });
 fs.mkdirSync(ACCOUNTS_DIR, { recursive: true });
 
@@ -487,11 +489,15 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/photos' && req.method === 'POST') {
       let buf;
-      try { buf = await readBody(req, 8 * 1024 * 1024); }
+      try { buf = await readBody(req, MAX_PHOTO_BYTES); }
       catch (e) {
-        if (e.message === 'too large') return json(res, 413, { error: 'photo is over 8 MB' });
+        if (e.message === 'too large') return json(res, 413, { error: 'That photo is over 5 MB, the biggest size allowed. Try a smaller copy.' });
         throw e;
       }
+      // Boards already over the limit keep their photos; new uploads are
+      // blocked until enough are deleted to get under it. Nothing is deleted.
+      if (state.photos.length >= MAX_PHOTOS_PER_BOARD)
+        return json(res, 409, { error: 'This board already has ' + state.photos.length + ' photos (the limit is 20). Delete a photo first, then add this one.' });
       const ext = photoKind(buf);
       if (!ext) return json(res, 400, { error: 'not a JPG, PNG, WebP or GIF photo' });
       const filename = id() + ext;
