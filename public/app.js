@@ -2,7 +2,7 @@
 const L = window.FBLogic;
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let state = null, meUser = null, pendingCount = 0;
+let state = null, meUser = null, meAccount = null, pendingCount = 0;
 let view = 'calendar', calMode = 'month';
 let cursor = L.toISODate(new Date());       // calendar anchor date
 let choreDate = L.toISODate(new Date());
@@ -131,7 +131,7 @@ async function refresh() {
   try {
     state = await api('/api/state'); renderAll();
     // Keep the approvals badge current for the admin.
-    if (meUser && meUser.role === 'admin') {
+    if (meUser && meUser.role === 'owner') {
       const me = await (await fetch('/api/me')).json().catch(() => ({}));
       pendingCount = me.pendingCount || 0; renderPendingBadge();
       if (view === 'settings') renderPeople();
@@ -452,20 +452,21 @@ function renderSettings() {
 }
 async function renderPeople() {
   $('#account-line').textContent = meUser
-    ? 'Logged in as ' + meUser.username + (meUser.role === 'admin' ? ' — admin' : '')
+    ? 'Logged in as ' + meUser.username + (meAccount ? ' · board: ' + meAccount.name : '') + (meUser.role === 'owner' ? ' — owner' : '')
     : '';
   const body = $('#people-body');
-  if (!meUser || meUser.role !== 'admin') {
-    body.innerHTML = '<p class="muted">New people register on the login screen; the admin approves them before they can log in.</p>';
+  if (!meUser || meUser.role !== 'owner') {
+    body.innerHTML = '<p class="muted">The board owner controls who can log in. New people join with the owner\'s invite code and wait for approval.</p>';
     return;
   }
-  let people = [];
-  try { people = (await api('/api/users')).users; } catch (_) { return; }
+  let data;
+  try { data = await api('/api/users'); } catch (_) { return; }
+  const people = data.users;
   pendingCount = people.filter(u => u.status === 'pending').length;
   renderPendingBadge();
   const row = u => `
     <div class="person-row">
-      <div class="who"><div class="nm">${esc(u.username)} ${u.role === 'admin' ? '<span class="person-tag">ADMIN</span>' : ''}${u.status === 'pending' ? '<span class="person-tag waiting">WAITING</span>' : ''}</div>
+      <div class="who"><div class="nm">${esc(u.username)} ${u.role === 'owner' ? '<span class="person-tag">OWNER</span>' : ''}${u.status === 'pending' ? '<span class="person-tag waiting">WAITING</span>' : ''}</div>
       <div class="em">registered ${esc((u.createdAt || '').slice(0, 10))}</div></div>
       ${u.status === 'pending' ? `<button class="btn primary" data-approve="${u.id}">Approve</button>` : ''}
       ${u.id !== meUser.id ? `<button class="btn danger-ghost" data-remove-user="${u.id}">${u.status === 'pending' ? 'Reject' : 'Remove'}</button>` : ''}
@@ -473,11 +474,20 @@ async function renderPeople() {
   const pending = people.filter(u => u.status === 'pending');
   const approved = people.filter(u => u.status === 'approved');
   body.innerHTML =
-    (pending.length ? '<p><strong>Waiting for your approval:</strong></p>' + pending.map(row).join('') : '<p class="muted">Nobody is waiting for approval. Share the board link — people register, then you approve them here.</p>') +
+    `<p>Invite code for your board: <strong class="invite-code">${esc(data.inviteCode)}</strong>
+     <button class="btn" id="invite-regen" title="Old code stops working">New code</button></p>
+     <p class="muted">${people.length} of ${data.limit} user spots used. Share the link + this code; people register under "Join a board", then you approve them here.</p>` +
+    (pending.length ? '<p><strong>Waiting for your approval:</strong></p>' + pending.map(row).join('') : '<p class="muted">Nobody is waiting for approval.</p>') +
     '<p style="margin-top:.8rem"><strong>Can log in:</strong></p>' + approved.map(row).join('');
+  $('#invite-regen').onclick = async () => {
+    if (!confirm('Make a new invite code? The old code will stop working.')) return;
+    await api('/api/account/invite/regenerate', { method: 'POST' });
+    toast('New invite code ready'); renderPeople();
+  };
   body.querySelectorAll('[data-approve]').forEach(b => b.onclick = async () => {
-    await api('/api/users/' + b.dataset.approve + '/approve', { method: 'POST' });
-    toast('Approved — they can log in now'); renderPeople();
+    try { await api('/api/users/' + b.dataset.approve + '/approve', { method: 'POST' }); toast('Approved — they can log in now'); }
+    catch (err) { toast(err.message); }
+    renderPeople();
   });
   body.querySelectorAll('[data-remove-user]').forEach(b => b.onclick = async () => {
     const u = people.find(x => x.id === b.dataset.removeUser);
@@ -661,16 +671,12 @@ $('#reset-all').onclick = async () => {
 $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.reload(); };
 
 // ---------- login & boot ----------
-function showLogin(setupNeeded) {
+let regMode = 'create';
+function showLogin(firstBoard) {
   $('#login').classList.remove('hidden'); $('#app').classList.add('hidden');
-  if (setupNeeded) {
-    // No admin yet: the first account created becomes the admin.
-    $('#login-intro').textContent = 'Welcome! Create the admin account to get started. You will approve everyone else who registers.';
-    $('#login-tabs').classList.add('hidden');
-    $('#login-form').classList.add('hidden');
-    $('#register-form').classList.remove('hidden');
-    $('#reg-submit').textContent = 'Create admin account';
-    $('#reg-note').textContent = 'Do this yourself before sharing the link — the first account is the admin.';
+  if (firstBoard) {
+    $('#login-intro').textContent = 'Welcome! Create your board to get started — you will own it and approve everyone who joins.';
+    showAuthTab('register');
   }
 }
 function showAuthTab(which) {
@@ -680,10 +686,23 @@ function showAuthTab(which) {
   $('#register-form').classList.toggle('hidden', which !== 'register');
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
 }
+function showRegMode(mode) {
+  regMode = mode;
+  $('#reg-mode-create').classList.toggle('active', mode === 'create');
+  $('#reg-mode-join').classList.toggle('active', mode === 'join');
+  $('#reg-account').classList.toggle('hidden', mode !== 'create');
+  $('#reg-invite').classList.toggle('hidden', mode !== 'join');
+  $('#reg-submit').textContent = mode === 'create' ? 'Create my board' : 'Request to join';
+  $('#reg-note').textContent = mode === 'create'
+    ? 'You will own this board and approve up to 9 more people who join with your invite code.'
+    : 'After registering, the board owner approves you before you can log in.';
+}
 $('#tab-login').onclick = () => showAuthTab('login');
 $('#tab-register').onclick = () => showAuthTab('register');
-async function enterBoard(user) {
-  meUser = user;
+$('#reg-mode-create').onclick = () => showRegMode('create');
+$('#reg-mode-join').onclick = () => showRegMode('join');
+async function enterBoard(user, account) {
+  meUser = user; meAccount = account || meAccount;
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   await refresh(); loadWeather(); armIdle();
   if (params.get('screensaver') === '1') startScreensaver();
@@ -694,30 +713,33 @@ $('#login-form').addEventListener('submit', async e => {
   const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: $('#login-username').value, password: $('#login-password').value }) });
   const d = await r.json().catch(() => ({}));
-  if (r.ok) enterBoard(d.user);
+  if (r.ok) { const me = await (await fetch('/api/me')).json().catch(() => ({})); enterBoard(d.user, me.account); }
   else $('#login-error').textContent = d.error || 'Login failed — try again.';
 });
 $('#register-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
+  const payload = { username: $('#reg-username').value, password: $('#reg-password').value, mode: regMode };
+  if (regMode === 'create') payload.accountName = $('#reg-account').value;
+  else payload.inviteCode = $('#reg-invite').value;
   const r = await fetch('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: $('#reg-username').value, password: $('#reg-password').value }) });
+    body: JSON.stringify(payload) });
   const d = await r.json().catch(() => ({}));
-  if (r.ok && d.admin) { toast('Admin account created — welcome!'); enterBoard(d.user); }
+  if (r.ok && d.owner) { toast('Your board is ready — welcome!'); enterBoard(d.user, d.account); }
   else if (r.ok) {
     showAuthTab('login');
-    $('#login-ok').textContent = 'Registered! Your account is waiting for the admin to approve it. Once approved, log in here.';
+    $('#login-ok').textContent = 'Registered! You are waiting for the owner of "' + (d.accountName || 'the board') + '" to approve you. Once approved, log in here.';
     $('#login-username').value = $('#reg-username').value;
   } else $('#login-error').textContent = d.error || 'Registration failed — try again.';
 });
 (async function boot() {
   tickClock(); setInterval(tickClock, 1000);
   const me = await (await fetch('/api/me')).json().catch(() => ({}));
-  meUser = me.user || null;
+  meUser = me.user || null; meAccount = me.account || null;
   pendingCount = me.pendingCount || 0; renderPendingBadge();
   setInterval(() => { if (meUser && $('#screensaver').classList.contains('hidden') && !$('#modal').open) refresh(); }, 60000);
   setInterval(() => { if (meUser) loadWeather(); }, 30 * 60000);
-  if (!meUser) { showLogin(me.setupNeeded); return; }
+  if (!meUser) { showLogin(me.firstBoard); return; }
   $('#app').classList.remove('hidden');
   await refresh(); loadWeather(); armIdle();
   if (params.get('screensaver') === '1') startScreensaver();

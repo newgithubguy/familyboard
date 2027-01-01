@@ -1,4 +1,4 @@
-# FamilyBoard v1.2.0 — your own Skylight-style family calendar
+# FamilyBoard v1.3.0 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -7,27 +7,30 @@ It is *Skylight-style* — it is not made by or affiliated with Skylight, and
 there is no subscription and no cloud account. Your data lives in a Docker
 volume on your own machine.
 
-**First boot:** the board seeds clearly-labeled **demo data** (Mom, Dad, Mia,
-Leo, with weather set to Frederick, MD as part of the demo) so you can see how
-everything works. When you're ready, go to **Settings → "Clear demo data &
-start with my family"**, then add your real members. The board is behind a
-**login**: the first time you open it, you create the **admin account**
-(simple username + password). Do that yourself before sharing the link.
-After that, other people **register** on the login screen and wait — they
-cannot log in until you approve them in **Settings → People & approvals**
-(a red badge on Settings shows how many are waiting).
+**First boot:** open the board and **create your board** (username, password,
+board name). You are its **owner**. It seeds clearly-labeled **demo data**
+(Mom, Dad, Mia, Leo, weather set to Frederick, MD as part of the demo) so
+you can see how everything works; clear it in **Settings → "Clear demo data
+& start with my family"** when ready.
+
+**Multi-account:** anyone can register and create their **own board** (their
+own calendar, chores, lists, meals and photos — accounts never see each
+other's data). Each board holds up to **10 users**. To add people to your
+board, share the link plus your **invite code** (Settings → People &
+approvals); they register under **Join a board**, and they cannot log in
+until you approve them. As owner you approve, reject and remove people, and
+can generate a new invite code anytime (the old one stops working).
 
 ## What's new
 
-- **v1.2.0** — **login screen with registration + admin approval**, so the
-  board can be shared for a demo: first account created is the admin;
-  everyone else registers with a simple username + password and cannot log
-  in until the admin approves them (Settings → People & approvals, red
-  waiting badge on Settings). Passwords are scrypt-hashed; accounts live in
-  `users.json` in the data volume, never in board backups/exports. The old
-  optional `APP_PASSWORD` is retired. Includes v1.1.3's **Sunny Sky** scheme
-  and everything before it (multi-photo add fix, Sunny Day default,
-  sunrise/sunset, Full screen button).
+- **v1.3.0** — **multi-account**: every account gets its own isolated board
+  with up to **10 users**; the account creator is the owner and controls
+  access via an invite code + approval (Settings → People & approvals).
+  Registering offers **Create my board** or **Join a board** (invite code,
+  then owner approval). Existing v1.2.0 boards migrate automatically into
+  the first account, owned by the old admin, data and photos untouched.
+  Includes v1.2.0 login/approval, Sunny Sky, multi-photo fix, Sunny Day
+  default, sunrise/sunset and the Full screen button.
 
 ## Run it on prox-dock with Dockhand (recommended)
 
@@ -42,7 +45,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 
    ```bash
    cd ~/familyboard          # <-- the folder containing Dockerfile
-   docker build -t familyboard:1.2.0 .
+   docker build -t familyboard:1.3.0 .
    ```
 
 2. In Dockhand, create a new stack named `familyboard` and paste in the
@@ -56,7 +59,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 3. Deploy the stack, then open **http://192.168.1.154:8090** (or
    `http://prox-dock:8090`) from your tablet/phone/computer.
 
-**Pass check:** the login screen asks you to create the admin account;
+**Pass check:** the login screen asks you to create your board;
 after that you see "The Demo Family" with a big clock, today's demo
 events on the calendar, and the container shows **healthy** in Dockhand.
 Tap **Chores**, check off "Feed the dog", and confirm Leo's star count goes
@@ -74,10 +77,10 @@ idle (minutes are set in Settings).
 
 ```bash
 cd ~/familyboard            # <-- folder containing Dockerfile
-docker build -t familyboard:1.2.0 .
+docker build -t familyboard:1.3.0 .
 docker run -d --name familyboard --restart unless-stopped \
   -p 8090:3000 -e TZ=America/New_York \
-  -v familyboard_data:/data familyboard:1.2.0
+  -v familyboard_data:/data familyboard:1.3.0
 ```
 
 Then open http://localhost:8090 (or the host's LAN address + `:8090`).
@@ -86,25 +89,28 @@ Or, from the same folder: `docker compose up -d`.
 ## Accounts, registration & approval
 
 The board always requires a login (30-day signed cookie per device, so the
-wall tablet stays logged in).
+wall tablet stays logged in). Usernames are unique across the whole app.
 
-1. **First visit:** create the admin account (username + password, 8+
-   characters). The first account is the admin — create it yourself before
-   sharing the link with anyone.
-2. **Everyone else** taps **Register** on the login screen and picks a
-   username + password. They **cannot log in yet**.
-3. **You approve them** in **Settings → People & approvals** (the red badge
-   on Settings counts who's waiting). Reject removes a waiting account;
-   Remove revokes an approved person's login immediately.
-
-Sharing it for a demo beyond your LAN (e.g. a Cloudflare tunnel) is exactly
-what this is for: share the link, your friend registers, you approve, they
-log in. Passwords are stored only as scrypt hashes in `users.json` inside
-the data volume — board JSON backups/exports never contain them. Repeated
-failed logins from one address pause for a few minutes. Forgot the admin
-password? Stop the container, delete `users.json` from the volume, restart,
-and create a fresh admin account (board data is untouched; everyone else
-re-registers).
+- **Create my board** (Register tab): pick a username, password (8+
+  characters) and board name. You are the owner; your board starts with
+  labeled demo data you can clear in Settings.
+- **Join a board**: enter the owner's invite code. You are registered as
+  *pending* and **cannot log in** until the owner approves you in
+  **Settings → People & approvals** (red badge on Settings counts who's
+  waiting).
+- **Owner controls:** approve/reject waiting people, remove approved people
+  (login revoked immediately), regenerate the invite code (old code stops
+  working). Each board is capped at **10 users** total, owner included;
+  joining a full board is refused with a clear message.
+- Accounts are fully isolated: separate members, events, chores, lists,
+  meals, settings and photos per board.
+- Passwords are stored only as scrypt hashes in `users.json` inside the
+  data volume; each board's data is `accounts/<id>.json` with photos in
+  `uploads/<id>/`. Board JSON backups/exports never contain password hashes.
+  Repeated failed logins from one address pause for a few minutes.
+- Upgrading from v1.2.0: your existing board and users become the first
+  account automatically, owned by the old admin. Back up the volume first
+  anyway (below).
 
 ## Backup and restore
 
@@ -116,7 +122,7 @@ not photo files):
 ```bash
 docker run --rm -v familyboard_data:/data:ro -v "$HOME":/backup alpine \
   tar czf /backup/familyboard-backup-$(date +%F).tar.gz -C /data .
-tar tzf ~/familyboard-backup-*.tar.gz | head   # verify: familyboard.json + uploads/
+tar tzf ~/familyboard-backup-*.tar.gz | head   # verify: users.json + accounts/ + uploads/
 ```
 
 Note: if Dockhand prefixes the volume with the stack name, check the exact

@@ -10,10 +10,13 @@ const Logic = require('./public/logic.js');
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const UPLOADS = path.join(DATA_DIR, 'uploads');
-const DB_FILE = path.join(DATA_DIR, 'familyboard.json');
+const ACCOUNTS_DIR = path.join(DATA_DIR, 'accounts');
+const LEGACY_DB_FILE = path.join(DATA_DIR, 'familyboard.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
+const MAX_USERS_PER_ACCOUNT = 10;
 fs.mkdirSync(UPLOADS, { recursive: true });
+fs.mkdirSync(ACCOUNTS_DIR, { recursive: true });
 
 // Session signing secret: env, else generated once and kept in the data volume.
 let SECRET = process.env.SESSION_SECRET || '';
@@ -79,43 +82,95 @@ function demoState() {
   return s;
 }
 
-let state;
-function save() {
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, DB_FILE); // atomic on same filesystem
-}
-try {
-  state = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  const prevVersion = state.version;
+// ---- boards (one per account) ----
+// Each account (household) has its own board file accounts/<id>.json and its
+// own uploads/<id>/ folder, so accounts never see each other's data.
+const boards = new Map();
+const boardFile = accountId => path.join(ACCOUNTS_DIR, accountId + '.json');
+const uploadsDir = accountId => path.join(UPLOADS, accountId);
+function normalizeState(raw) {
   const base = blankState();
-  state = Object.assign(base, state);
-  state.settings = Object.assign(base.settings, state.settings);
-  // v1.1.2: Sunny Day (bright and cheery) is the default scheme. Boards still
-  // on the old Auto default switch once; picking Auto again afterward sticks.
-  if ((prevVersion === '1.0.0' || prevVersion === '1.1.0') && state.settings.theme === 'auto')
-    state.settings.theme = 'sunny';
-  if (state.version !== VERSION) { state.version = VERSION; save(); }
-} catch (_) {
-  state = demoState(); save();
-  console.log('FamilyBoard: first boot — seeded clearly-labeled demo data (Settings can clear it).');
+  const state = Object.assign(base, raw || {});
+  state.settings = Object.assign(base.settings, (raw && raw.settings) || {});
+  if (((raw && raw.version) === '1.0.0' || (raw && raw.version) === '1.1.0') && state.settings.theme === 'auto')
+    state.settings.theme = 'sunny'; // one-time bright-default migration
+  state.version = VERSION;
+  return state;
+}
+function loadBoard(account) {
+  if (boards.has(account.id)) return boards.get(account.id);
+  let state;
+  try { state = normalizeState(JSON.parse(fs.readFileSync(boardFile(account.id), 'utf8'))); }
+  catch (_) {
+    state = demoState();
+    state.settings.familyName = account.name;
+    console.log('FamilyBoard: seeded demo board for account "' + account.name + '" (Settings can clear it).');
+  }
+  boards.set(account.id, state);
+  saveBoard(account.id);
+  return state;
+}
+function saveBoard(accountId) {
+  const file = boardFile(accountId);
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(boards.get(accountId), null, 2));
+  fs.renameSync(tmp, file); // atomic on same filesystem
 }
 
 // ---- accounts & auth ----
-// People register with a username and password, but cannot log in until an admin
-// approves them (Settings -> People & approvals). The very first account
-// created is the admin. Accounts live in users.json, separate from board
-// state, so board backups/exports never contain password hashes.
+// Multi-account: each account is a household board with up to 10 users. The
+// person who creates an account is its owner and controls access: others
+// register with the account's invite code and cannot log in until the owner
+// approves them (Settings -> People & approvals). Usernames are unique
+// across the whole app so login stays a simple username + password.
+// Accounts/users live in users.json, separate from board state, so board
+// backups/exports never contain password hashes.
+let accounts = [];
 let users = [];
-try { users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { users = []; }
+try {
+  const raw = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+  if (Array.isArray(raw)) users = raw; // v1.2.0 format: bare user list
+  else { accounts = raw.accounts || []; users = raw.users || []; }
+} catch (_) { accounts = []; users = []; }
+if (!Array.isArray(accounts)) accounts = [];
 if (!Array.isArray(users)) users = [];
 function saveUsers() {
   const tmp = USERS_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(users, null, 2), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ accounts, users }, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, USERS_FILE);
 }
-const hasAdmin = () => users.some(u => u.role === 'admin' && u.status === 'approved');
-const publicUser = u => ({ id: u.id, username: u.username, role: u.role, status: u.status, createdAt: u.createdAt });
+const inviteCode = () => crypto.randomBytes(4).toString('hex').toUpperCase(); // 8 chars
+const accountUsers = accountId => users.filter(u => u.accountId === accountId);
+const publicUser = u => ({ id: u.id, username: u.username, accountId: u.accountId, role: u.role, status: u.status, createdAt: u.createdAt });
+const publicAccount = a => a ? ({ id: a.id, name: a.name, ownerId: a.ownerId, createdAt: a.createdAt }) : null;
+
+// v1.2.0 -> v1.3.0 migration: the single board + its users become the first
+// account, owned by the old admin. Board file and photos move into the
+// account's own folders; nothing is lost.
+(function migrateLegacy() {
+  const legacyUsers = users.filter(u => !u.accountId);
+  if (!legacyUsers.length) return;
+  const admin = legacyUsers.find(u => u.role === 'admin' && u.status === 'approved') || legacyUsers[0];
+  let name = 'Our Family';
+  try { name = JSON.parse(fs.readFileSync(LEGACY_DB_FILE, 'utf8')).settings.familyName || name; } catch (_) {}
+  const account = { id: id(), name, ownerId: admin.id, inviteCode: inviteCode(), createdAt: new Date().toISOString() };
+  accounts.push(account);
+  for (const u of legacyUsers) {
+    u.accountId = account.id;
+    u.role = u.id === admin.id ? 'owner' : 'member';
+  }
+  try { if (fs.existsSync(LEGACY_DB_FILE)) fs.renameSync(LEGACY_DB_FILE, boardFile(account.id)); } catch (e) { console.error('board migration', e); }
+  try {
+    fs.mkdirSync(uploadsDir(account.id), { recursive: true });
+    for (const f of fs.readdirSync(UPLOADS)) {
+      const from = path.join(UPLOADS, f);
+      if (fs.statSync(from).isFile()) fs.renameSync(from, path.join(uploadsDir(account.id), f));
+    }
+  } catch (e) { console.error('uploads migration', e); }
+  saveUsers();
+  console.log('FamilyBoard: migrated existing board into account "' + name + '" (owner: ' + admin.username + ').');
+})();
+
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
   return salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
@@ -198,7 +253,7 @@ const str = (v, max) => typeof v === 'string' ? v.slice(0, max || 500) : '';
 const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 const isTime = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v || '');
 
-function cleanEvent(b, existing) {
+function cleanEvent(state, b, existing) {
   if (!str(b.title, 200).trim() || !isDate(b.date)) return null;
   const freq = ['none', 'daily', 'weekly', 'monthly', 'yearly'].includes(b.recurrence && b.recurrence.freq) ? b.recurrence.freq : 'none';
   return {
@@ -212,7 +267,7 @@ function cleanEvent(b, existing) {
     recurrence: { freq, until: freq !== 'none' && isDate(b.recurrence && b.recurrence.until) ? b.recurrence.until : null }
   };
 }
-function cleanChore(b, existing) {
+function cleanChore(state, b, existing) {
   if (!str(b.title, 200).trim() || !isDate(b.date)) return null;
   return {
     id: existing ? existing.id : id(), title: str(b.title, 200).trim(),
@@ -243,17 +298,46 @@ const server = http.createServer(async (req, res) => {
       const acct = cleanAccount(b);
       if (acct.error) { noteAuthFail(req); return json(res, 400, { error: acct.error }); }
       if (users.some(u => u.username.toLowerCase() === acct.username.toLowerCase())) { noteAuthFail(req); return json(res, 409, { error: 'That username is taken. Try logging in, or pick another.' }); }
-      // First account ever = admin, approved immediately. Everyone after
-      // waits as "pending" until an admin approves them.
-      const first = !hasAdmin();
+      if (b.mode === 'join') {
+        // Join an existing board with its invite code; owner must approve.
+        const code = String(b.inviteCode || '').trim().toUpperCase();
+        const account = accounts.find(a => a.inviteCode === code);
+        if (!account) { noteAuthFail(req); return json(res, 404, { error: 'That invite code does not match any board. Check it with the board owner.' }); }
+        if (accountUsers(account.id).length >= MAX_USERS_PER_ACCOUNT)
+          return json(res, 409, { error: 'That board is full (' + MAX_USERS_PER_ACCOUNT + ' users). Ask the owner to remove someone first.' });
+        const user = {
+          id: id(), username: acct.username, passHash: hashPassword(acct.password),
+          accountId: account.id, role: 'member', status: 'pending',
+          createdAt: new Date().toISOString()
+        };
+        users.push(user); saveUsers();
+        return json(res, 201, { ok: true, pending: true, accountName: account.name });
+      }
+      // Create a new account/board; the creator is its owner.
+      const accountName = str(b.accountName, 80).trim();
+      if (!accountName) { noteAuthFail(req); return json(res, 400, { error: 'Please name your board (e.g. The Johnsons).' }); }
+      const account = { id: id(), name: accountName, ownerId: null, inviteCode: inviteCode(), createdAt: new Date().toISOString() };
       const user = {
         id: id(), username: acct.username, passHash: hashPassword(acct.password),
-        role: first ? 'admin' : 'user', status: first ? 'approved' : 'pending',
+        accountId: account.id, role: 'owner', status: 'approved',
         createdAt: new Date().toISOString()
       };
-      users.push(user); saveUsers();
-      if (first) return json(res, 201, { ok: true, admin: true, user: publicUser(user) }, { 'Set-Cookie': makeCookie(req, user) });
-      return json(res, 201, { ok: true, pending: true });
+      account.ownerId = user.id;
+      accounts.push(account); users.push(user); saveUsers();
+      // A pre-accounts board (v1.0-v1.1 data, no users yet) is adopted by the
+      // first account created instead of seeding demo data over it.
+      if (accounts.length === 1 && fs.existsSync(LEGACY_DB_FILE)) {
+        try { fs.renameSync(LEGACY_DB_FILE, boardFile(account.id)); } catch (e) { console.error('legacy board adopt', e); }
+        try {
+          fs.mkdirSync(uploadsDir(account.id), { recursive: true });
+          for (const f of fs.readdirSync(UPLOADS)) {
+            const from = path.join(UPLOADS, f);
+            if (fs.statSync(from).isFile()) fs.renameSync(from, path.join(uploadsDir(account.id), f));
+          }
+        } catch (e) { console.error('legacy uploads adopt', e); }
+      }
+      loadBoard(account);
+      return json(res, 201, { ok: true, owner: true, user: publicUser(user), account: publicAccount(account) }, { 'Set-Cookie': makeCookie(req, user) });
     }
     if (p === '/api/login' && req.method === 'POST') {
       if (throttled(req)) return json(res, 429, { error: 'Too many tries — wait a few minutes and try again.' });
@@ -265,7 +349,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 401, { error: 'Username or password is not right — try again.' });
       }
       if (user.status !== 'approved')
-        return json(res, 403, { error: 'Your account is registered but still waiting for approval. You can log in once the admin approves you.' });
+        return json(res, 403, { error: 'You are registered but still waiting for the board owner to approve you. You can log in once they do.' });
       authFails.delete(clientIp(req));
       return json(res, 200, { ok: true, user: publicUser(user) }, { 'Set-Cookie': makeCookie(req, user) });
     }
@@ -273,10 +357,12 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true }, { 'Set-Cookie': 'fb_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
     if (p === '/api/me') {
       const user = authed(req);
+      const account = user ? accounts.find(a => a.id === user.accountId) : null;
       return json(res, 200, {
-        setupNeeded: !hasAdmin(),
+        firstBoard: accounts.length === 0,
         user: user ? publicUser(user) : null,
-        pendingCount: user && user.role === 'admin' ? users.filter(u => u.status === 'pending').length : 0,
+        account: publicAccount(account),
+        pendingCount: user && user.role === 'owner' ? accountUsers(user.accountId).filter(u => u.status === 'pending').length : 0,
         version: VERSION
       });
     }
@@ -285,18 +371,36 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/') || p.startsWith('/uploads/')) {
       if (!me) return json(res, 401, { error: 'Login required' });
     }
+    const account = me ? accounts.find(a => a.id === me.accountId) : null;
+    if ((p.startsWith('/api/') || p.startsWith('/uploads/')) && !account)
+      return json(res, 401, { error: 'Login required' });
+    let state = account ? loadBoard(account) : null;
+    const save = () => { boards.set(account.id, state); saveBoard(account.id); };
+    const myUploads = account ? uploadsDir(account.id) : UPLOADS;
+    if (account) fs.mkdirSync(myUploads, { recursive: true });
 
-    // Admin: people & approvals
+    // Owner: people, approvals & invite code for THIS account only
     if (p === '/api/users' && req.method === 'GET') {
-      if (me.role !== 'admin') return json(res, 403, { error: 'Admin only' });
-      return json(res, 200, { users: users.map(publicUser) });
+      if (me.role !== 'owner') return json(res, 403, { error: 'Board owner only' });
+      return json(res, 200, {
+        users: accountUsers(account.id).map(publicUser),
+        account: publicAccount(account), inviteCode: account.inviteCode,
+        limit: MAX_USERS_PER_ACCOUNT
+      });
+    }
+    if (p === '/api/account/invite/regenerate' && req.method === 'POST') {
+      if (me.role !== 'owner') return json(res, 403, { error: 'Board owner only' });
+      account.inviteCode = inviteCode(); saveUsers();
+      return json(res, 200, { ok: true, inviteCode: account.inviteCode });
     }
     const um = p.match(/^\/api\/users\/([a-f0-9]+)(\/approve)?$/);
     if (um && (req.method === 'POST' || req.method === 'DELETE')) {
-      if (me.role !== 'admin') return json(res, 403, { error: 'Admin only' });
-      const target = users.find(u => u.id === um[1]);
+      if (me.role !== 'owner') return json(res, 403, { error: 'Board owner only' });
+      const target = users.find(u => u.id === um[1] && u.accountId === account.id);
       if (!target) return json(res, 404, { error: 'Not found' });
       if (um[2] && req.method === 'POST') {
+        if (accountUsers(account.id).filter(u => u.status === 'approved').length >= MAX_USERS_PER_ACCOUNT)
+          return json(res, 409, { error: 'This board already has ' + MAX_USERS_PER_ACCOUNT + ' approved users.' });
         target.status = 'approved'; saveUsers();
         return json(res, 200, { ok: true, user: publicUser(target) });
       }
@@ -318,8 +422,8 @@ const server = http.createServer(async (req, res) => {
         const b = JSON.parse((await readBody(req)).toString() || '{}');
         let item = null;
         if (key === 'members') { if (str(b.name, 60).trim()) item = { id: id(), name: str(b.name, 60).trim(), color: /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : '#2e86ab' }; }
-        else if (key === 'events') item = cleanEvent(b);
-        else if (key === 'chores') item = cleanChore(b);
+        else if (key === 'events') item = cleanEvent(state, b);
+        else if (key === 'chores') item = cleanChore(state, b);
         else if (key === 'lists') { if (str(b.name, 80).trim()) item = { id: id(), name: str(b.name, 80).trim(), items: [] }; }
         if (!item) return json(res, 400, { error: 'Invalid ' + key.slice(0, -1) });
         state[key].push(item); save(); return json(res, 201, item);
@@ -330,8 +434,8 @@ const server = http.createServer(async (req, res) => {
         const b = JSON.parse((await readBody(req)).toString() || '{}');
         let item = null;
         if (key === 'members') { if (str(b.name, 60).trim()) item = { id: itemId, name: str(b.name, 60).trim(), color: /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : state.members[idx].color }; }
-        else if (key === 'events') item = cleanEvent(b, state.events[idx]);
-        else if (key === 'chores') item = cleanChore(b, state.chores[idx]);
+        else if (key === 'events') item = cleanEvent(state, b, state.events[idx]);
+        else if (key === 'chores') item = cleanChore(state, b, state.chores[idx]);
         else if (key === 'lists') {
           const items = Array.isArray(b.items) ? b.items.filter(i => str(i.text, 300).trim()).map(i => ({ id: /^[a-f0-9]+$/.test(i.id || '') ? i.id : id(), text: str(i.text, 300).trim(), done: !!i.done })) : state.lists[idx].items;
           item = { id: itemId, name: str(b.name, 80).trim() || state.lists[idx].name, items };
@@ -369,7 +473,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/settings' && req.method === 'PUT') {
       const b = JSON.parse((await readBody(req)).toString() || '{}');
       const s = state.settings;
-      if (str(b.familyName, 80).trim()) s.familyName = str(b.familyName, 80).trim();
+      if (str(b.familyName, 80).trim()) { s.familyName = str(b.familyName, 80).trim(); account.name = s.familyName; saveUsers(); }
       if (['sunday', 'monday'].includes(b.weekStart)) s.weekStart = b.weekStart;
       if (['light', 'dark', 'auto', 'skyblue', 'sunny', 'sunnysky', 'weather'].includes(b.theme)) s.theme = b.theme;
       if (Number.isFinite(b.idleMinutes)) s.idleMinutes = Math.max(0, Math.min(120, Math.round(b.idleMinutes)));
@@ -391,7 +495,7 @@ const server = http.createServer(async (req, res) => {
       const ext = photoKind(buf);
       if (!ext) return json(res, 400, { error: 'not a JPG, PNG, WebP or GIF photo' });
       const filename = id() + ext;
-      fs.writeFileSync(path.join(UPLOADS, filename), buf);
+      fs.writeFileSync(path.join(myUploads, filename), buf);
       const photo = { id: id(), filename, name: str(url.searchParams.get('name') || 'Photo', 120) };
       state.photos.push(photo); save(); return json(res, 201, photo);
     }
@@ -399,12 +503,12 @@ const server = http.createServer(async (req, res) => {
     if (pm && req.method === 'DELETE') {
       const i = state.photos.findIndex(x => x.id === pm[1]);
       if (i < 0) return json(res, 404, { error: 'Not found' });
-      try { fs.unlinkSync(path.join(UPLOADS, state.photos[i].filename)); } catch (_) { /* already gone */ }
+      try { fs.unlinkSync(path.join(myUploads, state.photos[i].filename)); } catch (_) { /* already gone */ }
       state.photos.splice(i, 1); save(); return json(res, 200, { ok: true });
     }
     if (p.startsWith('/uploads/')) {
       const name = path.basename(p);
-      const file = path.join(UPLOADS, name);
+      const file = path.join(myUploads, name);
       if (!state.photos.some(x => x.filename === name) || !fs.existsSync(file)) return json(res, 404, { error: 'Not found' });
       return send(res, 200, fs.readFileSync(file), MIME[path.extname(name)] || 'application/octet-stream', { 'Cache-Control': 'private, max-age=86400' });
     }
@@ -412,7 +516,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/export.ics') return send(res, 200, Logic.eventsToICS(state.events), 'text/calendar; charset=utf-8', { 'Content-Disposition': 'attachment; filename="familyboard.ics"' });
     if (p === '/api/import.ics' && req.method === 'POST') {
       const text = (await readBody(req, 4 * 1024 * 1024)).toString('utf8');
-      const imported = Logic.parseICS(text).map(e => cleanEvent(e)).filter(Boolean);
+      const imported = Logic.parseICS(text).map(e => cleanEvent(state, e)).filter(Boolean);
       state.events.push(...imported); save();
       return json(res, 200, { imported: imported.length });
     }
@@ -423,18 +527,18 @@ const server = http.createServer(async (req, res) => {
       const base = blankState();
       state = Object.assign(base, b);
       state.settings = Object.assign(base.settings, b.settings || {});
-      state.demo = !!b.demo; save();
+      state.demo = !!b.demo; state.version = VERSION; save();
       return json(res, 200, { ok: true });
     }
     if (p === '/api/demo/clear' && req.method === 'POST') {
       const keep = state.settings;
       state = blankState();
-      state.settings = Object.assign(state.settings, { weekStart: keep.weekStart, theme: keep.theme, idleMinutes: keep.idleMinutes });
+      state.settings = Object.assign(state.settings, { familyName: keep.familyName, weekStart: keep.weekStart, theme: keep.theme, idleMinutes: keep.idleMinutes });
       save(); return json(res, 200, { ok: true });
     }
     if (p === '/api/reset' && req.method === 'POST') {
-      state.photos.forEach(ph => { try { fs.unlinkSync(path.join(UPLOADS, ph.filename)); } catch (_) { /* gone */ } });
-      state = blankState(); save(); return json(res, 200, { ok: true });
+      state.photos.forEach(ph => { try { fs.unlinkSync(path.join(myUploads, ph.filename)); } catch (_) { /* gone */ } });
+      state = blankState(); state.settings.familyName = account.name; save(); return json(res, 200, { ok: true });
     }
     if (p.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
 
@@ -449,4 +553,4 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) json(res, e.message === 'too large' ? 413 : 500, { error: e.message === 'too large' ? 'File too large' : 'Server error' });
   }
 });
-server.listen(PORT, () => console.log('FamilyBoard v' + VERSION + ' listening on :' + PORT + ' (data: ' + DATA_DIR + ', accounts: ' + users.length + (hasAdmin() ? '' : ', waiting for first admin account') + ')'));
+server.listen(PORT, () => console.log('FamilyBoard v' + VERSION + ' listening on :' + PORT + ' (data: ' + DATA_DIR + ', boards: ' + accounts.length + ', users: ' + users.length + ')'));

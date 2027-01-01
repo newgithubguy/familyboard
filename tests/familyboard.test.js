@@ -104,10 +104,10 @@ const cookieOf = r => (r.headers.get('set-cookie') || '').split(';')[0];
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-test-'));
   await startServer();
-  // First account created is the admin; the suite runs logged in as them.
-  const reg = await post('/api/register', { username: 'admin', password: 'admin-pass-1' }, null);
+  // Suite runs logged in as the owner of the first board.
+  const reg = await post('/api/register', { username: 'admin', password: 'admin-pass-1', mode: 'create', accountName: 'The Test Family' }, null);
   assert.strictEqual(reg.status, 201);
-  assert.strictEqual(reg.body.admin, true);
+  assert.strictEqual(reg.body.owner, true);
   adminCookie = cookieOf(reg);
   assert.ok(adminCookie.startsWith('fb_session='));
 });
@@ -249,7 +249,7 @@ test('persistence across server restart', async () => {
 test('old Auto default migrates to Sunny Day once; re-picking Auto sticks', async () => {
   await put('/api/settings', { theme: 'auto' });
   await stopServer();
-  const dbFile = path.join(dataDir, 'familyboard.json');
+  const dbFile = path.join(dataDir, 'accounts', fs.readdirSync(path.join(dataDir, 'accounts'))[0]);
   const saved = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
   saved.version = '1.1.0'; saved.settings.theme = 'auto';
   fs.writeFileSync(dbFile, JSON.stringify(saved));
@@ -261,41 +261,108 @@ test('old Auto default migrates to Sunny Day once; re-picking Auto sticks', asyn
   ({ body } = await api('/api/state'));
   assert.strictEqual(body.settings.theme, 'auto'); // deliberate choice, no re-migration
 });
-test('accounts: register waits for approval, admin approves, then login works', async () => {
-  // Logged out: board is closed, /api/me says so.
+test('multi-account: join needs invite + owner approval; boards are isolated; 10-user cap', async () => {
+  // Logged out: board API is closed, but the login page itself loads.
   assert.strictEqual((await api('/api/state', {}, null)).status, 401);
+  const home = await fetch(base + '/');
+  assert.strictEqual(home.status, 200);
+  assert.match(await home.text(), /FamilyBoard/);
   const meOut = await api('/api/me', {}, null);
   assert.strictEqual(meOut.body.user, null);
-  assert.strictEqual(meOut.body.setupNeeded, false);
-  // Friend registers -> pending, cannot log in yet.
-  const reg = await post('/api/register', { username: 'friend', password: 'friend-pass-1' }, null);
+  assert.strictEqual(meOut.body.firstBoard, false);
+  // Owner sees invite code and limit.
+  const people0 = await api('/api/users');
+  assert.strictEqual(people0.body.limit, 10);
+  assert.ok(/^[0-9A-F]{8}$/.test(people0.body.inviteCode));
+  const invite = people0.body.inviteCode;
+  // Wrong invite code rejected; right code -> pending, cannot log in yet.
+  assert.strictEqual((await post('/api/register', { username: 'friend', password: 'friend-pass-1', mode: 'join', inviteCode: 'DEADBEEF' }, null)).status, 404);
+  const reg = await post('/api/register', { username: 'friend', password: 'friend-pass-1', mode: 'join', inviteCode: invite.toLowerCase() }, null);
   assert.strictEqual(reg.status, 201);
   assert.strictEqual(reg.body.pending, true);
   const early = await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null);
   assert.strictEqual(early.status, 403);
-  assert.match(early.body.error, /waiting for approval/);
-  // Duplicate username and short password rejected.
-  assert.strictEqual((await post('/api/register', { username: 'FRIEND', password: 'friend-pass-1' }, null)).status, 409);
-  assert.strictEqual((await post('/api/register', { username: 'shorty', password: 'short' }, null)).status, 400);
-  // Admin sees the pending person; a non-admin cannot list people.
+  assert.match(early.body.error, /waiting for the board owner/);
+  // Duplicate username (any board) and short password rejected.
+  assert.strictEqual((await post('/api/register', { username: 'FRIEND', password: 'friend-pass-1', mode: 'create', accountName: 'Copycats' }, null)).status, 409);
+  assert.strictEqual((await post('/api/register', { username: 'shorty', password: 'short', mode: 'create', accountName: 'Short' }, null)).status, 400);
+  // Owner approves; friend logs in to the SAME board; friend is not owner.
   const people = await api('/api/users');
   const friend = people.body.users.find(u => u.username === 'friend');
   assert.strictEqual(friend.status, 'pending');
   assert.ok(!JSON.stringify(people.body).includes('passHash'));
   assert.strictEqual((await api('/api/me')).body.pendingCount, 1);
-  // Wrong password rejected; approve; now login works and board opens.
   assert.strictEqual((await post('/api/login', { username: 'admin', password: 'nope-nope' }, null)).status, 401);
   assert.strictEqual((await post('/api/users/' + friend.id + '/approve', {})).status, 200);
   const login = await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null);
   assert.strictEqual(login.status, 200);
   const friendCookie = cookieOf(login);
-  assert.strictEqual((await api('/api/state', {}, friendCookie)).status, 200);
-  assert.strictEqual((await api('/api/users', {}, friendCookie)).status, 403); // not admin
-  // Forged cookie rejected; admin cannot remove self; removing friend revokes login.
+  assert.strictEqual((await api('/api/state', {}, friendCookie)).body.settings.familyName, 'The Test Family');
+  assert.strictEqual((await api('/api/users', {}, friendCookie)).status, 403);
+  // A second account gets its OWN board: its events/members are separate,
+  // and its owner cannot see or remove the first board's people.
+  const reg2 = await post('/api/register', { username: 'neighbor', password: 'neighbor-pass-1', mode: 'create', accountName: 'The Neighbors' }, null);
+  assert.strictEqual(reg2.status, 201);
+  const neighborCookie = cookieOf(reg2);
+  const nState = await api('/api/state', {}, neighborCookie);
+  assert.strictEqual(nState.body.settings.familyName, 'The Neighbors');
+  const ev = await post('/api/events', { title: 'Neighbor only event', date: '2027-01-05', allDay: true, memberIds: [] }, neighborCookie);
+  assert.strictEqual(ev.status, 201);
+  const aState = await api('/api/state');
+  assert.ok(!aState.body.events.some(e => e.title === 'Neighbor only event'));
+  assert.strictEqual((await api('/api/users/' + friend.id, { method: 'DELETE' }, neighborCookie)).status, 404);
+  const nPeople = await api('/api/users', {}, neighborCookie);
+  assert.deepStrictEqual(nPeople.body.users.map(u => u.username), ['neighbor']);
+  // Invite regeneration: old code stops working, new code works.
+  const regen = await post('/api/account/invite/regenerate', {});
+  assert.strictEqual(regen.status, 200);
+  assert.notStrictEqual(regen.body.inviteCode, invite);
+  assert.strictEqual((await post('/api/register', { username: 'latecomer', password: 'late-pass-123', mode: 'join', inviteCode: invite }, null)).status, 404);
+  // Fill the board to 10 users total (owner + friend + 8 pending), then full.
+  for (let i = 1; i <= 8; i++) {
+    const r = await post('/api/register', { username: 'joiner' + i, password: 'joiner-pass-1', mode: 'join', inviteCode: regen.body.inviteCode }, null);
+    assert.strictEqual(r.status, 201, 'joiner' + i);
+  }
+  const full = await post('/api/register', { username: 'onemore', password: 'onemore-pass-1', mode: 'join', inviteCode: regen.body.inviteCode }, null);
+  assert.strictEqual(full.status, 409);
+  assert.match(full.body.error, /full \(10 users\)/);
+  // Forged cookie rejected; owner cannot remove self; removing friend revokes login.
   assert.strictEqual((await api('/api/state', {}, 'fb_session=abc.9999999999999.deadbeef')).status, 401);
   const me = await api('/api/me');
   assert.strictEqual((await api('/api/users/' + me.body.user.id, { method: 'DELETE' })).status, 400);
   assert.strictEqual((await api('/api/users/' + friend.id, { method: 'DELETE' })).status, 200);
   assert.strictEqual((await api('/api/state', {}, friendCookie)).status, 401);
-  assert.strictEqual((await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null)).status, 401);
+});
+test('v1.2.0 single-board data migrates into the first account untouched', async () => {
+  await stopServer();
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-legacy-'));
+  const crypto = require('node:crypto');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = salt + ':' + crypto.scryptSync('legacy-pass-1', salt, 64).toString('hex');
+  fs.writeFileSync(path.join(legacyDir, 'users.json'), JSON.stringify([
+    { id: 'aaaa1111bbbb2222', username: 'derrick', passHash: hash, role: 'admin', status: 'approved', createdAt: '2026-12-31T00:00:00Z' }
+  ]));
+  fs.writeFileSync(path.join(legacyDir, 'familyboard.json'), JSON.stringify({
+    version: '1.2.0', demo: false,
+    settings: { familyName: 'The Johnsons', weekStart: 'sunday', theme: 'sunnysky', idleMinutes: 5, weatherPlace: '', weatherLat: null, weatherLon: null },
+    members: [{ id: 'm1', name: 'Derrick', color: '#123456' }], events: [], chores: [], choreDone: {}, lists: [], meals: {},
+    photos: [{ id: 'p1', filename: 'legacyphoto.jpg', name: 'Legacy' }]
+  }));
+  fs.mkdirSync(path.join(legacyDir, 'uploads'));
+  fs.writeFileSync(path.join(legacyDir, 'uploads', 'legacyphoto.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0x00]));
+  const oldDir = dataDir; dataDir = legacyDir;
+  await startServer();
+  const login = await post('/api/login', { username: 'derrick', password: 'legacy-pass-1' }, null);
+  assert.strictEqual(login.status, 200);
+  assert.strictEqual(login.body.user.role, 'owner');
+  const cookie = cookieOf(login);
+  const st = await api('/api/state', {}, cookie);
+  assert.strictEqual(st.body.settings.familyName, 'The Johnsons');
+  assert.strictEqual(st.body.members[0].name, 'Derrick');
+  const photo = await fetch(base + '/uploads/legacyphoto.jpg', { headers: { Cookie: cookie } });
+  assert.strictEqual(photo.status, 200);
+  const people = await api('/api/users', {}, cookie);
+  assert.ok(/^[0-9A-F]{8}$/.test(people.body.inviteCode));
+  assert.strictEqual(people.body.account.name, 'The Johnsons');
+  fs.rmSync(oldDir, { recursive: true, force: true });
 });

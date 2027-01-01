@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FamilyBoard — Family Calendar</title>
 <meta name="description" content="A Skylight-style family calendar, chores, lists and meals board for a kitchen wall tablet.">
-<link rel="icon" href="icon.svg?v=1.2.0" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest?v=1.2.0">
+<link rel="icon" href="icon.svg?v=1.3.0" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest?v=1.3.0">
 <meta name="theme-color" content="#fdf6ec">
-<script src="theme-init.js?v=1.2.0"></script>
-<link rel="stylesheet" href="styles.css?v=1.2.0">
+<script src="theme-init.js?v=1.3.0"></script>
+<link rel="stylesheet" href="styles.css?v=1.3.0">
 </head>
 <body>
 <div id="login" class="login hidden">
@@ -27,10 +27,16 @@
       <button type="submit" class="btn primary big">Open the board</button>
     </form>
     <form id="register-form" class="hidden">
-<input type="text" id="reg-username" autocomplete="username" placeholder="Pick a username" maxlength="30" required>
+      <div class="login-tabs" role="group" aria-label="Register type">
+        <button type="button" id="reg-mode-create" class="login-tab active">Create my board</button>
+        <button type="button" id="reg-mode-join" class="login-tab">Join a board</button>
+      </div>
+      <input type="text" id="reg-username" autocomplete="username" placeholder="Pick a username" maxlength="30" required>
       <input type="password" id="reg-password" autocomplete="new-password" placeholder="Password (8+ characters)" minlength="8" required>
-      <button type="submit" id="reg-submit" class="btn primary big">Register</button>
-      <p class="muted" id="reg-note">After registering, the admin approves your account before you can log in.</p>
+      <input type="text" id="reg-account" placeholder="Name your board (e.g. The Johnsons)" maxlength="80">
+      <input type="text" id="reg-invite" class="hidden" placeholder="Invite code from the board owner" maxlength="20" autocomplete="off">
+      <button type="submit" id="reg-submit" class="btn primary big">Create my board</button>
+      <p class="muted" id="reg-note">You will own this board and approve up to 9 more people who join with your invite code.</p>
     </form>
     <p id="login-error" class="error" role="alert"></p>
     <p id="login-ok" class="login-ok" role="status"></p>
@@ -40,7 +46,7 @@
 <div id="app" class="hidden">
   <header class="topbar">
     <div class="brand">
-      <img src="icon.svg?v=1.2.0" alt="" class="brand-icon">
+      <img src="icon.svg?v=1.3.0" alt="" class="brand-icon">
       <div>
         <div id="family-name" class="family-name">FamilyBoard</div>
         <div id="demo-badge" class="demo-badge hidden">Demo data — clear it in Settings</div>
@@ -197,13 +203,13 @@
         </div>
         <div class="card">
           <h3>About</h3>
-          <p>FamilyBoard <strong>v1.2.0</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
+          <p>FamilyBoard <strong>v1.3.0</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
           <p class="muted">Google/Outlook account sync, notifications, and editing a single occurrence of a recurring event are deferred for a later version. Use .ics import/export to move events today.</p>
         </div>
       </div>
     </section>
   </main>
-  <footer class="footer">FamilyBoard v1.2.0 · Your data stays in your container's <code>/data</code> volume</footer>
+  <footer class="footer">FamilyBoard v1.3.0 · Your data stays in your container's <code>/data</code> volume</footer>
 </div>
 
 <div id="screensaver" class="screensaver hidden" role="button" aria-label="Screensaver — tap to wake">
@@ -229,7 +235,7 @@
 
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="logic.js?v=1.2.0"></script>
-<script src="app.js?v=1.2.0"></script>
+<script src="logic.js?v=1.3.0"></script>
+<script src="app.js?v=1.3.0"></script>
 </body>
 </html>
