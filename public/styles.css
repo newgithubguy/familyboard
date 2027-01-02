@@ -258,3 +258,25 @@ html[data-theme="sunny"] .login-eyebrow,html[data-theme="sunnysky"] .login-eyebr
   .settings-grid{grid-template-columns:1fr}
 }
 .invite-code{font-size:1.15rem;letter-spacing:.12em;background:var(--surface2);border:1px dashed var(--border);border-radius:10px;padding:.2rem .6rem}
+/* photo folders / rearrange / lightbox */
+.photo-folders{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.8rem 0}
+.photo-card img{cursor:pointer}
+.photo-card.dragging{opacity:.45}
+.photo-card.drag-over{outline:3px dashed var(--accent);outline-offset:-3px}
+.photo-card .bar .icon-btn{min-width:44px;min-height:44px}
+.photo-card .bar .icon-btn:disabled{opacity:.3}
+.lightbox{position:fixed;inset:0;z-index:60;background:rgba(10,8,6,.92);color:#fff;display:flex;flex-direction:column;padding:1rem;gap:.7rem}
+.lightbox-top{display:flex;align-items:flex-start;gap:1rem}
+.lightbox-top>div{flex:1;min-width:0}
+.lb-name{font-weight:800;font-size:1.15rem;overflow-wrap:anywhere}
+.lightbox .muted{color:#d8cfc4}
+.lightbox-main{flex:1;min-height:0;display:flex;align-items:center;gap:.6rem}
+.lightbox-main img{flex:1;min-width:0;max-height:100%;object-fit:contain;border-radius:12px}
+.lb-nav{min-width:52px;min-height:64px;font-size:1.8rem;flex:none}
+.lb-nav:disabled{opacity:.3}
+.lightbox-actions{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:center}
+.lightbox-actions select{min-height:44px;font-size:1rem}
+@media (max-width:560px){.lb-nav{min-width:44px}.lightbox{padding:.6rem}}
+.photo-card .bar{gap:.3rem}
+.photo-card .bar span{font-size:.92rem}
+.photo-card .bar .icon-btn{min-width:40px;min-height:40px;padding:.2rem}

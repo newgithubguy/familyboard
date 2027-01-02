@@ -1,10 +1,9 @@
-# FamilyBoard v1.3.2 — your own Skylight-style family calendar
+# FamilyBoard v1.4.0 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
 shared lists, a meal planner, a photo-frame screensaver, and optional weather.
-It is *Skylight-style* — it is not made by or affiliated with Skylight, and
-there is no subscription and no cloud account. Your data lives in a Docker
+It is *Skylight-style* — it is not made by or affiliated with Skylight. Your data lives in a Docker
 volume on your own machine.
 
 ▶ **Watch the demo video:** https://youtu.be/_eegzHyrQkY
@@ -24,6 +23,16 @@ until you approve them. As owner you approve, reject and remove people, and
 can generate a new invite code anytime (the old one stops working).
 
 ## What's new
+
+- **v1.4.0** — four additions from Derrick's Jan 2 task list:
+  **Google Calendar import** (board owner pastes Google's secret iCal
+  address in Settings, imports and re-syncs; manual events and member
+  assignments survive), **photo folders** with rearrange (drag or ◀ ▶)
+  and a full-screen preview, **color scheme per user login** (your scheme
+  follows you; the owner still sets the board default), and **passcode
+  login** (optional 4–6 digit code per user, set in Settings).
+
+- **v1.4.0** — wording cleanup on the pre-login page and docs.
 
 - **v1.3.2** — the pre-login page now links to the **demo video**
   (https://youtu.be/_eegzHyrQkY) with a "Watch the demo video" button
@@ -62,7 +71,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 
    ```bash
    cd ~/familyboard          # <-- the folder containing Dockerfile
-   docker build -t familyboard:1.3.2 .
+   docker build -t familyboard:1.4.0 .
    ```
 
 2. In Dockhand, create a new stack named `familyboard` and paste in the
@@ -94,10 +103,10 @@ idle (minutes are set in Settings).
 
 ```bash
 cd ~/familyboard            # <-- folder containing Dockerfile
-docker build -t familyboard:1.3.2 .
+docker build -t familyboard:1.4.0 .
 docker run -d --name familyboard --restart unless-stopped \
   -p 8090:3000 -e TZ=America/New_York \
-  -v familyboard_data:/data familyboard:1.3.2
+  -v familyboard_data:/data familyboard:1.4.0
 ```
 
 Then open http://localhost:8090 (or the host's LAN address + `:8090`).
@@ -125,6 +134,17 @@ wall tablet stays logged in). Usernames are unique across the whole app.
   data volume; each board's data is `accounts/<id>.json` with photos in
   `uploads/<id>/`. Board JSON backups/exports never contain password hashes.
   Repeated failed logins from one address pause for a few minutes.
+- **Passcode login (optional):** each user can set a 4–6 digit passcode in
+  **Settings → My login** (confirmed with their password) and then log in
+  with username + passcode on the login screen's **Passcode** tab. Passcodes
+  are stored only as scrypt hashes, can be changed/removed by the user, and
+  the board owner can remove a member's passcode (never see it). Passcode
+  guessing is throttled harder than passwords: 5 failures pause passcode
+  login for 15 minutes.
+- **Color scheme per user:** **Settings → My login → My color scheme** is
+  yours alone and follows your login on any device (including the Weather
+  scheme). "Use board default" falls back to the board default scheme,
+  which only the owner sets (**Settings → Board**).
 - Upgrading from v1.2.0: your existing board and users become the first
   account automatically, owned by the old admin. Back up the volume first
   anyway (below).
@@ -187,7 +207,12 @@ Outlook calendars.
   rarely bites. A board already over 20 photos keeps them; new uploads wait
   until some are deleted.
   HEIC works where the browser can read it (Safari). The result message
-  counts what was added and names anything that could not be. They play as
+  counts what was added and names anything that could not be. Organize
+  them into **folders** (create/rename/delete; deleting a folder moves its
+  photos to Unfiled, never deletes them), **rearrange** them by dragging or
+  with the ◀ ▶ buttons (the order you set is the slideshow order), and tap
+  any photo for a **full-screen preview** with prev/next, move-to-folder
+  and delete. Uploads land in the folder you are viewing. They play as
   the idle screensaver with clock, weather and next event overlaid. No
   photos? You get an elegant clock screensaver instead. Tap to wake.
 - **Weather** — optional, free, no API key (Open-Meteo). Set your city/ZIP in
@@ -208,12 +233,26 @@ Outlook calendars.
   30 minutes, and the scheme follows along. Sunrise/sunset in the header
   use a sun-over-the-horizon icon with an up arrow (sunrise) or down arrow
   (sunset), labeled in words.
+- **Google Calendar import (owner only)** — in **Settings → Google
+  Calendar**, paste your calendar's **secret address in iCal format**
+  (Google Calendar → Settings → Integrate calendar → "Secret address in
+  iCal format"). FamilyBoard imports those events onto the board;
+  **Sync now** replaces the Google events with a fresh copy — events you
+  created on the board are never touched, and family-member assignments on
+  Google events are kept across syncs. Disconnect can keep or remove the
+  imported events. Treat the secret address like a password: it is stored
+  only on your server (`users.json`), is never shown again after you paste
+  it, and is never included in board backups or exports. The server only
+  ever fetches it from `calendar.google.com`. This is a one-way pull
+  (Google → board); full Google sign-in (OAuth) sync is a possible later
+  option.
 - **Import/export** — `.ics` calendar import (including all-day and simple
   repeating events) and export; JSON full backup/restore.
 
-Deferred for later versions (named honestly): Google/Outlook account sync
-(use .ics import/export today), email/push notifications, editing one
-occurrence of a repeating event, and multiple households/accounts.
+Deferred for later versions (named honestly): Google sign-in (OAuth)
+two-way sync and Outlook sync (the secret-iCal import and .ics
+import/export cover one-way pulls today), email/push notifications, and
+editing one occurrence of a repeating event.
 
 ## For developers
 

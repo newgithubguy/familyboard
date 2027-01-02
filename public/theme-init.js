@@ -3,7 +3,9 @@
   var FIXED = ['light', 'dark', 'skyblue', 'sunny', 'sunnysky', 'cloudy', 'rainy', 'snowy', 'storm'];
   try {
     var q = new URLSearchParams(location.search).get('theme');
-    var t = q || localStorage.getItem('fb-theme') || 'sunny';
+    var lastUser = localStorage.getItem('fb-last-user');
+    var t = q || (lastUser && localStorage.getItem('fb-theme-' + lastUser)) ||
+      localStorage.getItem('fb-theme') || 'sunny';
     var resolved;
     if (FIXED.indexOf(t) >= 0) resolved = t;
     else if (t === 'weather') {

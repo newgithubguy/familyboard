@@ -92,7 +92,8 @@
       const idx = line.indexOf(':'); if (idx < 0) continue;
       const name = line.slice(0, idx).split(';')[0].toUpperCase();
       const val = line.slice(idx + 1);
-      if (name === 'SUMMARY') cur.title = icsUnescape(val);
+      if (name === 'UID') cur.uid = val.trim();
+      else if (name === 'SUMMARY') cur.title = icsUnescape(val);
       else if (name === 'LOCATION') cur.location = icsUnescape(val);
       else if (name === 'DESCRIPTION') cur.notes = icsUnescape(val);
       else if (name === 'DTSTART' || name === 'DTEND') {
@@ -114,7 +115,8 @@
     return events.map(e => ({
       title: e.title, date: e.date, start: e.start || null, end: e.end || null,
       allDay: !!e.allDay, location: e.location || '', notes: e.notes || '',
-      memberIds: [], recurrence: e.recurrence || { freq: 'none', until: null }
+      memberIds: [], recurrence: e.recurrence || { freq: 'none', until: null },
+      externalId: e.uid || null
     }));
   }
 

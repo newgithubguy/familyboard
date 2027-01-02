@@ -92,8 +92,11 @@ async function loadWeather() {
 // ---------- render: shared ----------
 const FIXED_THEMES = ['light', 'dark', 'skyblue', 'sunny', 'sunnysky', 'cloudy', 'rainy', 'snowy', 'storm'];
 const THEME_BG = { light: '#fdf6ec', dark: '#171310', skyblue: '#e8f4fc', sunny: '#fff7d6', sunnysky: '#dff1fb', cloudy: '#eef1f4', rainy: '#dfeaf2', snowy: '#f4f9fc', storm: '#1c2430' };
+function effectiveTheme() {
+  return (meUser && meUser.theme) || state.settings.theme;
+}
 function applyTheme() {
-  const t = params.get('theme') || state.settings.theme;
+  const t = params.get('theme') || effectiveTheme();
   let resolved;
   if (FIXED_THEMES.includes(t)) resolved = t;
   else if (t === 'weather') {
@@ -109,7 +112,11 @@ function applyTheme() {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta && THEME_BG[resolved]) meta.setAttribute('content', THEME_BG[resolved]);
   try {
-    localStorage.setItem('fb-theme', state.settings.theme);
+    localStorage.setItem('fb-theme', effectiveTheme());
+    if (meUser) {
+      localStorage.setItem('fb-last-user', meUser.username);
+      localStorage.setItem('fb-theme-' + meUser.username, effectiveTheme());
+    }
     localStorage.setItem('fb-resolved-theme', resolved);
   } catch (_) {}
 }
@@ -388,17 +395,164 @@ function renderMeals() {
 }
 
 // ---------- photos & screensaver ----------
+let photoFolderFilter = 'all'; // 'all' | 'unfiled' | folder id
+let lightboxId = null;
+const sortedPhotos = () => [...state.photos].sort((x, y) => (x.order || 0) - (y.order || 0));
+function visiblePhotos() {
+  const all = sortedPhotos();
+  if (photoFolderFilter === 'all') return all;
+  if (photoFolderFilter === 'unfiled') return all.filter(p => !p.folderId);
+  return all.filter(p => p.folderId === photoFolderFilter);
+}
+const folderName = fid => fid ? (state.photoFolders.find(f => f.id === fid) || {}).name || 'Unfiled' : 'Unfiled';
+// Rearrange: reorder the visible subset, keeping every other photo's place
+// in the overall (slideshow) order.
+async function savePhotoOrder(visibleIdsInNewOrder) {
+  const globalIds = sortedPhotos().map(p => p.id);
+  const visibleSet = new Set(visibleIdsInNewOrder);
+  let i = 0;
+  const merged = globalIds.map(gid => visibleSet.has(gid) ? visibleIdsInNewOrder[i++] : gid);
+  await api('/api/photos/reorder', { method: 'POST', body: JSON.stringify({ ids: merged }) });
+  await refresh();
+}
+async function movePhoto(photoId, dir) {
+  const vis = visiblePhotos().map(p => p.id);
+  const i = vis.indexOf(photoId);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= vis.length) return;
+  [vis[i], vis[j]] = [vis[j], vis[i]];
+  await savePhotoOrder(vis);
+  if (lightboxId) openLightbox(photoId);
+}
 function renderPhotos() {
-  $('#photos-body').innerHTML = state.photos.length ? state.photos.map(p => `
-    <div class="photo-card"><img src="/uploads/${esc(p.filename)}" alt="${esc(p.name)}" loading="lazy">
-      <div class="bar"><span>${esc(p.name)}</span>
+  const folders = state.photoFolders || [];
+  if (photoFolderFilter !== 'all' && photoFolderFilter !== 'unfiled' &&
+      !folders.some(f => f.id === photoFolderFilter)) photoFolderFilter = 'all';
+  const count = fid => fid === 'all' ? state.photos.length
+    : state.photos.filter(p => (p.folderId || null) === (fid === 'unfiled' ? null : fid)).length;
+  const chip = (fid, label) => `<button class="chip ${photoFolderFilter === fid ? 'on' : ''}" data-folder-filter="${fid}">${esc(label)} (${count(fid)})</button>`;
+  $('#photo-folders').innerHTML =
+    chip('all', '🖼️ All photos') + chip('unfiled', '📥 Unfiled') +
+    folders.map(f => chip(f.id, '📁 ' + f.name)).join('') +
+    '<button class="btn" id="folder-add">＋ New folder</button>' +
+    (folders.some(f => f.id === photoFolderFilter)
+      ? '<button class="btn" id="folder-rename">✏️ Rename folder</button><button class="btn danger-ghost" id="folder-delete">🗑️ Delete folder</button>' : '');
+  document.querySelectorAll('[data-folder-filter]').forEach(b => b.onclick = () => {
+    photoFolderFilter = b.dataset.folderFilter; renderPhotos();
+  });
+  $('#folder-add').onclick = () => openModal('New photo folder',
+    '<label>Folder name <input id="f-folder" type="text" maxlength="60" placeholder="e.g. Vacation" required></label>',
+    async () => {
+      try {
+        const f = await api('/api/photo-folders', { method: 'POST', body: JSON.stringify({ name: val('f-folder') }) });
+        photoFolderFilter = f.id; toast('Folder created'); await refresh(); return true;
+      } catch (err) { toast(err.message); return false; }
+    }, null);
+  const renameBtn = $('#folder-rename');
+  if (renameBtn) renameBtn.onclick = () => {
+    const f = folders.find(x => x.id === photoFolderFilter);
+    openModal('Rename folder',
+      `<label>Folder name <input id="f-folder" type="text" maxlength="60" value="${esc(f.name)}" required></label>`,
+      async () => {
+        try {
+          await api('/api/photo-folders/' + f.id, { method: 'PUT', body: JSON.stringify({ name: val('f-folder') }) });
+          toast('Folder renamed'); await refresh(); return true;
+        } catch (err) { toast(err.message); return false; }
+      }, null);
+  };
+  const deleteBtn = $('#folder-delete');
+  if (deleteBtn) deleteBtn.onclick = async () => {
+    const f = folders.find(x => x.id === photoFolderFilter);
+    if (!confirm('Delete the "' + f.name + '" folder? Its photos move to Unfiled — no photos are deleted.')) return;
+    await api('/api/photo-folders/' + f.id, { method: 'DELETE' });
+    photoFolderFilter = 'all'; toast('Folder deleted — photos are in Unfiled'); await refresh();
+  };
+
+  const vis = visiblePhotos();
+  $('#photos-body').innerHTML = vis.length ? vis.map((p, i) => `
+    <div class="photo-card" draggable="true" data-photo-card="${p.id}">
+      <img src="/uploads/${esc(p.filename)}" alt="${esc(p.name)}" loading="lazy" data-preview="${p.id}" title="Tap to preview">
+      <div class="bar"><span>${esc(p.name)}<br><span class="muted">📁 ${esc(folderName(p.folderId))}</span></span>
+      <button class="icon-btn" data-move-photo="${p.id}|-1" ${i === 0 ? 'disabled' : ''} aria-label="Move photo earlier">◀</button>
+      <button class="icon-btn" data-move-photo="${p.id}|1" ${i === vis.length - 1 ? 'disabled' : ''} aria-label="Move photo later">▶</button>
       <button class="icon-btn" data-del-photo="${p.id}" aria-label="Delete photo">🗑️</button></div></div>`).join('')
-    : '<div class="empty">No photos yet. Add some family photos and they will play as the idle screensaver.</div>';
+    : '<div class="empty">' + (state.photos.length ? 'No photos in this folder yet.' : 'No photos yet. Add some family photos and they will play as the idle screensaver.') + '</div>';
+  document.querySelectorAll('[data-preview]').forEach(img => img.onclick = () => openLightbox(img.dataset.preview));
+  document.querySelectorAll('[data-move-photo]').forEach(b => b.onclick = () => {
+    const [pid, dir] = b.dataset.movePhoto.split('|');
+    movePhoto(pid, Number(dir));
+  });
   document.querySelectorAll('[data-del-photo]').forEach(b => b.onclick = async () => {
     if (!confirm('Remove this photo from the board?')) return;
     await api('/api/photos/' + b.dataset.delPhoto, { method: 'DELETE' }); await refresh();
   });
+  // Drag-and-drop rearrange (desktop); ◀ ▶ buttons cover tablet/phone.
+  let dragId = null;
+  document.querySelectorAll('[data-photo-card]').forEach(card => {
+    card.ondragstart = e => { dragId = card.dataset.photoCard; card.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; };
+    card.ondragend = () => card.classList.remove('dragging');
+    card.ondragover = e => { e.preventDefault(); card.classList.add('drag-over'); };
+    card.ondragleave = () => card.classList.remove('drag-over');
+    card.ondrop = async e => {
+      e.preventDefault(); card.classList.remove('drag-over');
+      const targetId = card.dataset.photoCard;
+      if (!dragId || dragId === targetId) return;
+      const visIds = visiblePhotos().map(p => p.id).filter(x => x !== dragId);
+      visIds.splice(visIds.indexOf(targetId), 0, dragId);
+      dragId = null;
+      await savePhotoOrder(visIds);
+    };
+  });
 }
+function openLightbox(photoId) {
+  const vis = visiblePhotos();
+  const idx = vis.findIndex(p => p.id === photoId);
+  if (idx < 0) { closeLightbox(); return; }
+  const p = vis[idx];
+  lightboxId = p.id;
+  $('#lb-img').src = '/uploads/' + p.filename;
+  $('#lb-img').alt = p.name;
+  $('#lb-name').textContent = p.name + '  (' + (idx + 1) + ' of ' + vis.length + ')';
+  $('#lb-folder').textContent = '📁 ' + folderName(p.folderId);
+  $('#lb-prev').disabled = idx === 0;
+  $('#lb-next').disabled = idx === vis.length - 1;
+  $('#lb-move-left').disabled = idx === 0;
+  $('#lb-move-right').disabled = idx === vis.length - 1;
+  $('#lb-folder-select').innerHTML =
+    '<option value="">Unfiled</option>' +
+    (state.photoFolders || []).map(f => `<option value="${f.id}" ${p.folderId === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+  $('#lightbox').classList.remove('hidden');
+}
+function closeLightbox() { lightboxId = null; $('#lightbox').classList.add('hidden'); }
+function lightboxStep(dir) {
+  const vis = visiblePhotos();
+  const idx = vis.findIndex(p => p.id === lightboxId);
+  const next = vis[idx + dir];
+  if (next) openLightbox(next.id);
+}
+$('#lb-close').onclick = closeLightbox;
+$('#lb-prev').onclick = () => lightboxStep(-1);
+$('#lb-next').onclick = () => lightboxStep(1);
+$('#lb-move-left').onclick = () => movePhoto(lightboxId, -1);
+$('#lb-move-right').onclick = () => movePhoto(lightboxId, 1);
+$('#lb-folder-select').onchange = async e => {
+  const pid = lightboxId;
+  await api('/api/photos/' + pid, { method: 'PUT', body: JSON.stringify({ folderId: e.target.value || null }) });
+  toast('Photo moved'); await refresh();
+  // If it left the current folder view, close; otherwise keep previewing it.
+  if (visiblePhotos().some(p => p.id === pid)) openLightbox(pid); else closeLightbox();
+};
+$('#lb-delete').onclick = async () => {
+  if (!confirm('Remove this photo from the board?')) return;
+  await api('/api/photos/' + lightboxId, { method: 'DELETE' });
+  closeLightbox(); toast('Photo removed'); await refresh();
+};
+document.addEventListener('keydown', e => {
+  if (!lightboxId) return;
+  if (e.key === 'Escape') closeLightbox();
+  else if (e.key === 'ArrowLeft') lightboxStep(-1);
+  else if (e.key === 'ArrowRight') lightboxStep(1);
+});
 let ssTimer = null, ssIndex = 0, idleTimer = null;
 function startScreensaver() {
   const ss = $('#screensaver'); ss.classList.remove('hidden');
@@ -411,7 +565,7 @@ function startScreensaver() {
   const show = () => {
     if (state.photos.length) {
       ss.classList.remove('no-photo'); img.classList.remove('hidden');
-      img.src = '/uploads/' + state.photos[ssIndex % state.photos.length].filename; ssIndex++;
+      const ordered = sortedPhotos(); img.src = '/uploads/' + ordered[ssIndex % ordered.length].filename; ssIndex++;
     } else { ss.classList.add('no-photo'); img.classList.add('hidden'); }
     tickClock();
   };
@@ -448,7 +602,19 @@ function renderSettings() {
   $('#set-idle').value = state.settings.idleMinutes;
   $('#weather-current').textContent = state.settings.weatherPlace
     ? 'Showing weather for: ' + state.settings.weatherPlace : 'Weather is off.';
+  $('#my-theme').value = (meUser && meUser.theme) || '';
+  const isOwner = meUser && meUser.role === 'owner';
+  $('#set-theme').disabled = !isOwner;
+  $('#board-theme-note').textContent = (isOwner
+    ? 'This is the board default for anyone who has not picked their own scheme in My login. '
+    : 'Only the board owner can change the board default. Pick your own scheme in My login. ') +
+    'Sunny Day is the bright, cheery default. Sunny Sky mixes a soft powder-blue sky with buttery pastel yellows. Weather scheme: clear → Sunny Day, partly cloudy → Sky Blue, cloudy/foggy → soft gray, rain → Rainy, snow → Snowy, thunderstorm → Storm, and Dark at night. It needs a weather place set in the Weather card; without one it stays Sunny Day.';
+  $('#passcode-status').textContent = meUser && meUser.hasPasscode
+    ? 'Passcode login is on for ' + meUser.username + '. Set a new one below to change it.'
+    : 'No passcode set. Add one to log in with a quick 4–6 digit code instead of your password.';
+  $('#passcode-remove').classList.toggle('hidden', !(meUser && meUser.hasPasscode));
   renderPeople();
+  renderGoogle();
 }
 async function renderPeople() {
   $('#account-line').textContent = meUser
@@ -469,6 +635,7 @@ async function renderPeople() {
       <div class="who"><div class="nm">${esc(u.username)} ${u.role === 'owner' ? '<span class="person-tag">OWNER</span>' : ''}${u.status === 'pending' ? '<span class="person-tag waiting">WAITING</span>' : ''}</div>
       <div class="em">registered ${esc((u.createdAt || '').slice(0, 10))}</div></div>
       ${u.status === 'pending' ? `<button class="btn primary" data-approve="${u.id}">Approve</button>` : ''}
+      ${u.hasPasscode && u.id !== meUser.id ? `<button class="btn" data-remove-passcode="${u.id}" title="Remove their passcode login">Remove passcode</button>` : ''}
       ${u.id !== meUser.id ? `<button class="btn danger-ghost" data-remove-user="${u.id}">${u.status === 'pending' ? 'Reject' : 'Remove'}</button>` : ''}
     </div>`;
   const pending = people.filter(u => u.status === 'pending');
@@ -489,6 +656,12 @@ async function renderPeople() {
     catch (err) { toast(err.message); }
     renderPeople();
   });
+  body.querySelectorAll('[data-remove-passcode]').forEach(b => b.onclick = async () => {
+    const u = people.find(x => x.id === b.dataset.removePasscode);
+    if (!confirm('Remove ' + u.username + '\'s passcode? They will log in with their password only.')) return;
+    await api('/api/users/' + u.id + '/passcode/remove', { method: 'POST' });
+    toast('Passcode removed for ' + u.username); renderPeople();
+  });
   body.querySelectorAll('[data-remove-user]').forEach(b => b.onclick = async () => {
     const u = people.find(x => x.id === b.dataset.removeUser);
     if (!confirm((u.status === 'pending' ? 'Reject ' : 'Remove ') + u.username + '?' + (u.status === 'approved' ? ' They will no longer be able to log in.' : ''))) return;
@@ -496,6 +669,87 @@ async function renderPeople() {
     toast(u.status === 'pending' ? 'Rejected' : 'Removed'); renderPeople();
   });
 }
+async function renderGoogle() {
+  const body = $('#google-body');
+  if (!meUser || meUser.role !== 'owner') {
+    body.innerHTML = '<p class="muted">The board owner can import events from Google Calendar here. Imported events show on everyone\'s board.</p>';
+    return;
+  }
+  let st;
+  try { st = await api('/api/google/status'); } catch (_) { return; }
+  if (!st.connected) {
+    body.innerHTML = `
+      <p class="muted">Pull events from Google Calendar into this board. In Google Calendar, open
+      <strong>Settings → Integrate calendar</strong> and copy the <strong>"Secret address in iCal format"</strong>,
+      then paste it here. Treat it like a password — anyone with it can read that calendar.
+      It is stored only on this server and never shown again.</p>
+      <label>Secret iCal address <input id="google-url" type="url" placeholder="https://calendar.google.com/calendar/ical/…" autocomplete="off"></label>
+      <button id="google-connect" class="btn primary">Connect &amp; import</button>`;
+    $('#google-connect').onclick = async () => {
+      toast('Importing from Google Calendar…', 30000);
+      try {
+        const r = await api('/api/google/connect', { method: 'POST', body: JSON.stringify({ url: val('google-url') }) });
+        toast('Imported ' + r.imported + ' event' + (r.imported === 1 ? '' : 's') + ' from Google Calendar');
+        await refresh();
+      } catch (err) { toast(err.message, 9000); }
+    };
+    return;
+  }
+  body.innerHTML = `
+    <p>✅ Connected${st.lastSync ? ' · last sync ' + esc(new Date(st.lastSync).toLocaleString()) : ''} · ${st.count} imported event${st.count === 1 ? '' : 's'}</p>
+    <p class="muted">Sync replaces the Google events with a fresh copy. Events you created here are never touched, and family-member assignments on Google events are kept.</p>
+    <div class="row">
+      <button id="google-sync" class="btn primary">🔁 Sync now</button>
+      <button id="google-disconnect-keep" class="btn">Disconnect, keep events</button>
+      <button id="google-disconnect-remove" class="btn danger-ghost">Disconnect &amp; remove Google events</button>
+    </div>`;
+  $('#google-sync').onclick = async () => {
+    toast('Syncing Google Calendar…', 30000);
+    try {
+      const r = await api('/api/google/sync', { method: 'POST' });
+      toast('Synced — ' + r.imported + ' Google event' + (r.imported === 1 ? '' : 's') + ' on the board');
+      await refresh();
+    } catch (err) { toast(err.message, 9000); }
+  };
+  const disconnect = async removeEvents => {
+    if (!confirm(removeEvents
+      ? 'Disconnect Google Calendar and remove its imported events from the board?'
+      : 'Disconnect Google Calendar? Imported events stay on the board.')) return;
+    const r = await api('/api/google/disconnect', { method: 'POST', body: JSON.stringify({ removeEvents }) });
+    toast(removeEvents ? 'Disconnected — removed ' + r.removed + ' Google events' : 'Disconnected — events kept');
+    await refresh();
+  };
+  $('#google-disconnect-keep').onclick = () => disconnect(false);
+  $('#google-disconnect-remove').onclick = () => disconnect(true);
+}
+$('#my-theme').onchange = async e => {
+  try {
+    const r = await api('/api/me/theme', { method: 'PUT', body: JSON.stringify({ theme: e.target.value || null }) });
+    meUser.theme = r.theme;
+    applyTheme();
+    toast(r.theme ? 'Your color scheme is saved' : 'Using the board default scheme');
+  } catch (err) { toast(err.message); }
+};
+$('#passcode-set').onclick = async () => {
+  try {
+    await api('/api/me/passcode', { method: 'POST', body: JSON.stringify({
+      passcode: val('my-passcode'), password: val('my-passcode-password') }) });
+    meUser.hasPasscode = true;
+    $('#my-passcode').value = ''; $('#my-passcode-password').value = '';
+    toast('Passcode set — you can log in with it next time');
+    renderSettings();
+  } catch (err) { toast(err.message, 7000); }
+};
+$('#passcode-remove').onclick = async () => {
+  if (!confirm('Remove your passcode? You will log in with your password only.')) return;
+  try {
+    await api('/api/me/passcode', { method: 'DELETE', body: JSON.stringify({ password: val('my-passcode-password') }) });
+    meUser.hasPasscode = false;
+    $('#my-passcode-password').value = '';
+    toast('Passcode removed');
+    renderSettings();
+  } catch (err) { toast(err.message, 7000); }
+};
 const PALETTE = ['#e4572e', '#2e86ab', '#7b5ea7', '#2a9d5c', '#d9930d', '#c94f7c', '#3a7ca5', '#6a994e'];
 function openMember(m) {
   const color = m ? m.color : PALETTE[state.members.length % PALETTE.length];
@@ -605,7 +859,8 @@ $('#photo-input').onchange = async e => {
     }
     try {
       const prepared = await preparePhoto(file);
-      const r = await fetch('/api/photos?name=' + encodeURIComponent(prepared.name), { method: 'POST', body: prepared.blob });
+      const folderQ = (photoFolderFilter !== 'all' && photoFolderFilter !== 'unfiled') ? '&folderId=' + encodeURIComponent(photoFolderFilter) : '';
+      const r = await fetch('/api/photos?name=' + encodeURIComponent(prepared.name) + folderQ, { method: 'POST', body: prepared.blob });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Upload failed');
       added++;
@@ -713,11 +968,28 @@ async function enterBoard(user, account) {
   await refresh(); loadWeather(); armIdle();
   if (params.get('screensaver') === '1') startScreensaver();
 }
+let loginMode = 'password';
+function showLoginMode(mode) {
+  loginMode = mode;
+  $('#login-mode-password').classList.toggle('active', mode === 'password');
+  $('#login-mode-passcode').classList.toggle('active', mode === 'passcode');
+  $('#login-password').classList.toggle('hidden', mode !== 'password');
+  $('#login-passcode').classList.toggle('hidden', mode !== 'passcode');
+  $('#login-password').required = mode === 'password';
+  $('#login-passcode').required = mode === 'passcode';
+  $('#passcode-note').classList.toggle('hidden', mode !== 'passcode');
+  $('#login-error').textContent = '';
+}
+$('#login-mode-password').onclick = () => showLoginMode('password');
+$('#login-mode-passcode').onclick = () => showLoginMode('passcode');
 $('#login-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
-  const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: $('#login-username').value, password: $('#login-password').value }) });
+  const r = await fetch(loginMode === 'passcode' ? '/api/login/passcode' : '/api/login',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(loginMode === 'passcode'
+      ? { username: $('#login-username').value, passcode: $('#login-passcode').value }
+      : { username: $('#login-username').value, password: $('#login-password').value }) });
   const d = await r.json().catch(() => ({}));
   if (r.ok) { const me = await (await fetch('/api/me')).json().catch(() => ({})); enterBoard(d.user, me.account); }
   else $('#login-error').textContent = d.error || 'Login failed — try again.';

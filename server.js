@@ -2,6 +2,7 @@
 // Zero dependencies: Node built-ins only. Data lives in DATA_DIR (default /data).
 'use strict';
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -13,7 +14,8 @@ const UPLOADS = path.join(DATA_DIR, 'uploads');
 const ACCOUNTS_DIR = path.join(DATA_DIR, 'accounts');
 const LEGACY_DB_FILE = path.join(DATA_DIR, 'familyboard.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const VERSION = '1.3.2';
+const VERSION = '1.4.0';
+const THEMES = ['light', 'dark', 'auto', 'skyblue', 'sunny', 'sunnysky', 'weather'];
 const MAX_USERS_PER_ACCOUNT = 10;
 const MAX_PHOTOS_PER_BOARD = 20; // per board/account, to save disk space
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB per uploaded photo
@@ -35,7 +37,7 @@ function blankState() {
   return {
     version: VERSION, demo: false,
     settings: { familyName: 'Our Family', weekStart: 'sunday', theme: 'sunny', idleMinutes: 5, weatherPlace: '', weatherLat: null, weatherLon: null },
-    members: [], events: [], chores: [], choreDone: {}, lists: [], meals: {}, photos: []
+    members: [], events: [], chores: [], choreDone: {}, lists: [], meals: {}, photos: [], photoFolders: []
   };
 }
 
@@ -96,6 +98,15 @@ function normalizeState(raw) {
   state.settings = Object.assign(base.settings, (raw && raw.settings) || {});
   if (((raw && raw.version) === '1.0.0' || (raw && raw.version) === '1.1.0') && state.settings.theme === 'auto')
     state.settings.theme = 'sunny'; // one-time bright-default migration
+  // v1.4.0 photo folders: existing photos start Unfiled, order = array order.
+  if (!Array.isArray(state.photoFolders)) state.photoFolders = [];
+  state.photoFolders = state.photoFolders.filter(f => f && f.id && f.name)
+    .map(f => ({ id: String(f.id), name: String(f.name).slice(0, 60) }));
+  if (!Array.isArray(state.photos)) state.photos = [];
+  state.photos.forEach((p, i) => {
+    if (!state.photoFolders.some(f => f.id === p.folderId)) p.folderId = null;
+    if (!Number.isFinite(p.order)) p.order = i;
+  });
   state.version = VERSION;
   return state;
 }
@@ -143,7 +154,7 @@ function saveUsers() {
 }
 const inviteCode = () => crypto.randomBytes(4).toString('hex').toUpperCase(); // 8 chars
 const accountUsers = accountId => users.filter(u => u.accountId === accountId);
-const publicUser = u => ({ id: u.id, username: u.username, accountId: u.accountId, role: u.role, status: u.status, createdAt: u.createdAt });
+const publicUser = u => ({ id: u.id, username: u.username, accountId: u.accountId, role: u.role, status: u.status, createdAt: u.createdAt, theme: u.theme || null, hasPasscode: !!u.passcodeHash });
 const publicAccount = a => a ? ({ id: a.id, name: a.name, ownerId: a.ownerId, createdAt: a.createdAt }) : null;
 
 // v1.2.0 -> v1.3.0 migration: the single board + its users become the first
@@ -218,6 +229,80 @@ function noteAuthFail(req) {
   if (!rec || Date.now() - rec.since > 15 * 60000) authFails.set(ip, { count: 1, since: Date.now() });
   else rec.count++;
 }
+// Passcodes are short, so they get a stricter throttle: 5 failures from one
+// address pause passcode login for 15 minutes (password login still works).
+const passcodeFails = new Map();
+function passcodeThrottled(req) {
+  const rec = passcodeFails.get(clientIp(req));
+  return !!(rec && rec.count >= 5 && Date.now() - rec.since < 15 * 60000);
+}
+function notePasscodeFail(req) {
+  const ip = clientIp(req);
+  const rec = passcodeFails.get(ip);
+  if (!rec || Date.now() - rec.since > 15 * 60000) passcodeFails.set(ip, { count: 1, since: Date.now() });
+  else rec.count++;
+}
+// ---- Google Calendar (secret iCal address) ----
+// The owner pastes Google Calendar's "Secret address in iCal format". It is
+// stored only on the account record in users.json — never in board state,
+// backups or exports — and only ever fetched from calendar.google.com.
+function validateGoogleUrl(raw) {
+  let u;
+  try { u = new URL(String(raw || '').trim()); } catch (_) { return null; }
+  if (u.protocol !== 'https:' || u.hostname !== 'calendar.google.com') return null;
+  return u.toString();
+}
+function fetchGoogleICS(url, redirects) {
+  // Test stub: when FB_TEST_GOOGLE_ICS_FILE is set, read that file instead of
+  // the network. The URL host check above still runs first, so production
+  // behavior (calendar.google.com only) is unchanged.
+  if (process.env.FB_TEST_GOOGLE_ICS_FILE) {
+    try { return Promise.resolve(fs.readFileSync(process.env.FB_TEST_GOOGLE_ICS_FILE, 'utf8')); }
+    catch (_) { return Promise.reject(new Error('Could not fetch that Google Calendar address. Check the secret iCal address and try again.')); }
+  }
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(new Error('Could not fetch that Google Calendar address. Check the secret iCal address and try again.'));
+    const req = https.get(url, { timeout: 10000, headers: { 'User-Agent': 'FamilyBoard' } }, res => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        const next = validateGoogleUrl(new URL(res.headers.location, url).toString());
+        if (!next || (redirects || 0) >= 3) return fail();
+        return resolve(fetchGoogleICS(next, (redirects || 0) + 1));
+      }
+      if (res.statusCode !== 200) { res.resume(); return fail(); }
+      const chunks = []; let n = 0;
+      res.on('data', c => { n += c.length; if (n > 4 * 1024 * 1024) { req.destroy(); reject(new Error('That Google Calendar feed is too large to import.')); } else chunks.push(c); });
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      res.on('error', fail);
+    });
+    req.on('timeout', () => { req.destroy(); fail(); });
+    req.on('error', fail);
+  });
+}
+// Replace google-sourced events with a fresh set. Manual events are never
+// touched; member assignments survive by externalId (ICS UID).
+async function syncGoogle(account, state) {
+  const text = await fetchGoogleICS(account.google.url);
+  const parsed = Logic.parseICS(text);
+  const byExt = new Map(state.events.filter(e => e.source === 'google' && e.externalId).map(e => [e.externalId, e]));
+  const seen = new Set();
+  const fresh = [];
+  for (const e of parsed) {
+    const externalId = e.externalId || ('g-' + crypto.createHash('sha256').update(e.title + '|' + e.date + '|' + (e.start || '')).digest('hex').slice(0, 24));
+    if (seen.has(externalId)) continue;
+    seen.add(externalId);
+    const prev = byExt.get(externalId);
+    const ev = cleanEvent(state, e, prev || undefined);
+    if (!ev) continue;
+    ev.source = 'google'; ev.externalId = externalId;
+    ev.memberIds = prev ? prev.memberIds.filter(mid => state.members.some(m => m.id === mid)) : [];
+    fresh.push(ev);
+  }
+  state.events = state.events.filter(e => e.source !== 'google').concat(fresh);
+  account.google.lastSync = new Date().toISOString();
+  account.google.count = fresh.length;
+  return fresh.length;
+}
 function cleanAccount(b) {
   const username = typeof b.username === 'string' ? b.username.trim().slice(0, 30) : '';
   const password = typeof b.password === 'string' ? b.password : '';
@@ -266,7 +351,8 @@ function cleanEvent(state, b, existing) {
     allDay: !!b.allDay || !isTime(b.start),
     memberIds: Array.isArray(b.memberIds) ? b.memberIds.filter(x => state.members.some(m => m.id === x)) : [],
     location: str(b.location, 200), notes: str(b.notes, 2000),
-    recurrence: { freq, until: freq !== 'none' && isDate(b.recurrence && b.recurrence.until) ? b.recurrence.until : null }
+    recurrence: { freq, until: freq !== 'none' && isDate(b.recurrence && b.recurrence.until) ? b.recurrence.until : null },
+    ...(existing && existing.source ? { source: existing.source, externalId: existing.externalId } : {})
   };
 }
 function cleanChore(state, b, existing) {
@@ -355,6 +441,22 @@ const server = http.createServer(async (req, res) => {
       authFails.delete(clientIp(req));
       return json(res, 200, { ok: true, user: publicUser(user) }, { 'Set-Cookie': makeCookie(req, user) });
     }
+    if (p === '/api/login/passcode' && req.method === 'POST') {
+      if (passcodeThrottled(req)) return json(res, 429, { error: 'Too many passcode tries — wait a few minutes, or log in with your password.' });
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      const username = String(b.username || '').trim().toLowerCase();
+      const user = users.find(u => u.username.toLowerCase() === username);
+      // One generic error for unknown user, no passcode set, pending user and
+      // wrong passcode, so nothing about the account leaks.
+      const ok = user && user.status === 'approved' && user.passcodeHash &&
+        checkPassword(String(b.passcode || ''), user.passcodeHash);
+      if (!ok) {
+        notePasscodeFail(req);
+        return json(res, 401, { error: 'Username or passcode is not right — try again, or log in with your password.' });
+      }
+      passcodeFails.delete(clientIp(req));
+      return json(res, 200, { ok: true, user: publicUser(user) }, { 'Set-Cookie': makeCookie(req, user) });
+    }
     if (p === '/api/logout' && req.method === 'POST')
       return json(res, 200, { ok: true }, { 'Set-Cookie': 'fb_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
     if (p === '/api/me') {
@@ -381,6 +483,75 @@ const server = http.createServer(async (req, res) => {
     const myUploads = account ? uploadsDir(account.id) : UPLOADS;
     if (account) fs.mkdirSync(myUploads, { recursive: true });
 
+    // My color scheme (per user login; null = board default)
+    if (p === '/api/me/theme' && req.method === 'PUT') {
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      if (b.theme === null || b.theme === '') me.theme = null;
+      else if (THEMES.includes(b.theme)) me.theme = b.theme;
+      else return json(res, 400, { error: 'Unknown color scheme.' });
+      saveUsers();
+      return json(res, 200, { ok: true, theme: me.theme });
+    }
+    // My passcode (set/change/remove, confirmed with current password)
+    if (p === '/api/me/passcode' && (req.method === 'POST' || req.method === 'DELETE')) {
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      if (!checkPassword(String(b.password || ''), me.passHash))
+        return json(res, 401, { error: 'Your current password is not right — passcode not changed.' });
+      if (req.method === 'DELETE') {
+        delete me.passcodeHash; saveUsers();
+        return json(res, 200, { ok: true, hasPasscode: false });
+      }
+      const passcode = String(b.passcode || '');
+      if (!/^\d{4,6}$/.test(passcode)) return json(res, 400, { error: 'Passcode needs 4 to 6 digits.' });
+      me.passcodeHash = hashPassword(passcode); saveUsers();
+      return json(res, 200, { ok: true, hasPasscode: true });
+    }
+    // Google Calendar import (board owner only; secret URL never leaves server)
+    if (p.startsWith('/api/google/')) {
+      if (me.role !== 'owner') return json(res, 403, { error: 'Board owner only' });
+      const status = () => ({
+        connected: !!(account.google && account.google.url),
+        lastSync: (account.google && account.google.lastSync) || null,
+        count: (account.google && account.google.count) || 0
+      });
+      if (p === '/api/google/status' && req.method === 'GET') return json(res, 200, status());
+      if (p === '/api/google/connect' && req.method === 'POST') {
+        const b = JSON.parse((await readBody(req)).toString() || '{}');
+        const url = validateGoogleUrl(b.url);
+        if (!url) return json(res, 400, { error: 'That does not look like a Google Calendar secret iCal address. It should start with https://calendar.google.com/ — copy it from Google Calendar Settings, Integrate calendar, "Secret address in iCal format".' });
+        const prevGoogle = account.google;
+        account.google = { url, lastSync: null, count: 0 };
+        try {
+          const count = await syncGoogle(account, state);
+          saveUsers(); save();
+          return json(res, 200, Object.assign({ ok: true, imported: count }, status()));
+        } catch (e) {
+          account.google = prevGoogle; // keep any previous working connection
+          return json(res, 502, { error: e.message });
+        }
+      }
+      if (p === '/api/google/sync' && req.method === 'POST') {
+        if (!account.google || !account.google.url) return json(res, 400, { error: 'Google Calendar is not connected yet. Paste the secret iCal address first.' });
+        try {
+          const count = await syncGoogle(account, state);
+          saveUsers(); save();
+          return json(res, 200, Object.assign({ ok: true, imported: count }, status()));
+        } catch (e) { return json(res, 502, { error: e.message }); }
+      }
+      if (p === '/api/google/disconnect' && req.method === 'POST') {
+        const b = JSON.parse((await readBody(req)).toString() || '{}');
+        delete account.google; saveUsers();
+        let removed = 0;
+        if (b.removeEvents) {
+          const before = state.events.length;
+          state.events = state.events.filter(e => e.source !== 'google');
+          removed = before - state.events.length; save();
+        }
+        return json(res, 200, { ok: true, removed });
+      }
+      return json(res, 404, { error: 'Not found' });
+    }
+
     // Owner: people, approvals & invite code for THIS account only
     if (p === '/api/users' && req.method === 'GET') {
       if (me.role !== 'owner') return json(res, 403, { error: 'Board owner only' });
@@ -394,6 +565,14 @@ const server = http.createServer(async (req, res) => {
       if (me.role !== 'owner') return json(res, 403, { error: 'Board owner only' });
       account.inviteCode = inviteCode(); saveUsers();
       return json(res, 200, { ok: true, inviteCode: account.inviteCode });
+    }
+    const pm2 = p.match(/^\/api\/users\/([a-f0-9]+)\/passcode\/remove$/);
+    if (pm2 && req.method === 'POST') {
+      if (me.role !== 'owner') return json(res, 403, { error: 'Board owner only' });
+      const target = users.find(u => u.id === pm2[1] && u.accountId === account.id);
+      if (!target) return json(res, 404, { error: 'Not found' });
+      delete target.passcodeHash; saveUsers();
+      return json(res, 200, { ok: true });
     }
     const um = p.match(/^\/api\/users\/([a-f0-9]+)(\/approve)?$/);
     if (um && (req.method === 'POST' || req.method === 'DELETE')) {
@@ -477,7 +656,7 @@ const server = http.createServer(async (req, res) => {
       const s = state.settings;
       if (str(b.familyName, 80).trim()) { s.familyName = str(b.familyName, 80).trim(); account.name = s.familyName; saveUsers(); }
       if (['sunday', 'monday'].includes(b.weekStart)) s.weekStart = b.weekStart;
-      if (['light', 'dark', 'auto', 'skyblue', 'sunny', 'sunnysky', 'weather'].includes(b.theme)) s.theme = b.theme;
+      if (me.role === 'owner' && THEMES.includes(b.theme)) s.theme = b.theme; // board default: owner only
       if (Number.isFinite(b.idleMinutes)) s.idleMinutes = Math.max(0, Math.min(120, Math.round(b.idleMinutes)));
       if (typeof b.weatherPlace === 'string') {
         s.weatherPlace = str(b.weatherPlace, 120);
@@ -502,10 +681,63 @@ const server = http.createServer(async (req, res) => {
       if (!ext) return json(res, 400, { error: 'not a JPG, PNG, WebP or GIF photo' });
       const filename = id() + ext;
       fs.writeFileSync(path.join(myUploads, filename), buf);
-      const photo = { id: id(), filename, name: str(url.searchParams.get('name') || 'Photo', 120) };
+      const folderId = state.photoFolders.some(f => f.id === url.searchParams.get('folderId'))
+        ? url.searchParams.get('folderId') : null;
+      const order = state.photos.reduce((mx, p) => Math.max(mx, p.order || 0), -1) + 1;
+      const photo = { id: id(), filename, name: str(url.searchParams.get('name') || 'Photo', 120), folderId, order };
       state.photos.push(photo); save(); return json(res, 201, photo);
     }
+    // Photo folders
+    if (p === '/api/photo-folders' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      const name = str(b.name, 60).trim();
+      if (!name) return json(res, 400, { error: 'Give the folder a name.' });
+      if (state.photoFolders.some(f => f.name.toLowerCase() === name.toLowerCase()))
+        return json(res, 409, { error: 'A folder with that name already exists.' });
+      const folder = { id: id(), name };
+      state.photoFolders.push(folder); save();
+      return json(res, 201, folder);
+    }
+    const fm = p.match(/^\/api\/photo-folders\/([a-f0-9]+)$/);
+    if (fm && (req.method === 'PUT' || req.method === 'DELETE')) {
+      const folder = state.photoFolders.find(f => f.id === fm[1]);
+      if (!folder) return json(res, 404, { error: 'Not found' });
+      if (req.method === 'PUT') {
+        const b = JSON.parse((await readBody(req)).toString() || '{}');
+        const name = str(b.name, 60).trim();
+        if (!name) return json(res, 400, { error: 'Give the folder a name.' });
+        if (state.photoFolders.some(f => f.id !== folder.id && f.name.toLowerCase() === name.toLowerCase()))
+          return json(res, 409, { error: 'A folder with that name already exists.' });
+        folder.name = name; save();
+        return json(res, 200, folder);
+      }
+      // Deleting a folder never deletes photos: they move to Unfiled.
+      state.photos.forEach(ph => { if (ph.folderId === folder.id) ph.folderId = null; });
+      state.photoFolders = state.photoFolders.filter(f => f.id !== folder.id);
+      save();
+      return json(res, 200, { ok: true });
+    }
+    if (p === '/api/photos/reorder' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      const ids = Array.isArray(b.ids) ? b.ids : [];
+      if (!ids.length || ids.some(x => !state.photos.some(ph => ph.id === x)))
+        return json(res, 400, { error: 'Invalid photo order.' });
+      ids.forEach((pid, i) => { state.photos.find(ph => ph.id === pid).order = i; });
+      save();
+      return json(res, 200, { ok: true });
+    }
     const pm = p.match(/^\/api\/photos\/([a-f0-9]+)$/);
+    if (pm && req.method === 'PUT') {
+      const photo = state.photos.find(x => x.id === pm[1]);
+      if (!photo) return json(res, 404, { error: 'Not found' });
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      if (b.folderId !== null && !state.photoFolders.some(f => f.id === b.folderId))
+        return json(res, 400, { error: 'That folder does not exist.' });
+      photo.folderId = b.folderId;
+      photo.order = state.photos.reduce((mx, ph) => Math.max(mx, ph.order || 0), -1) + 1;
+      save();
+      return json(res, 200, photo);
+    }
     if (pm && req.method === 'DELETE') {
       const i = state.photos.findIndex(x => x.id === pm[1]);
       if (i < 0) return json(res, 404, { error: 'Not found' });
@@ -533,7 +765,7 @@ const server = http.createServer(async (req, res) => {
       const base = blankState();
       state = Object.assign(base, b);
       state.settings = Object.assign(base.settings, b.settings || {});
-      state.demo = !!b.demo; state.version = VERSION; save();
+      state.demo = !!b.demo; state = normalizeState(state); save();
       return json(res, 200, { ok: true });
     }
     if (p === '/api/demo/clear' && req.method === 'POST') {

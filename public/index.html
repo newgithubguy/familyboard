@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FamilyBoard — Family Calendar</title>
 <meta name="description" content="A Skylight-style family calendar, chores, lists and meals board for a kitchen wall tablet.">
-<link rel="icon" href="icon.svg?v=1.3.2" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest?v=1.3.2">
+<link rel="icon" href="icon.svg?v=1.4.0" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest?v=1.4.0">
 <meta name="theme-color" content="#fdf6ec">
-<script src="theme-init.js?v=1.3.2"></script>
-<link rel="stylesheet" href="styles.css?v=1.3.2">
+<script src="theme-init.js?v=1.4.0"></script>
+<link rel="stylesheet" href="styles.css?v=1.4.0">
 </head>
 <body>
 <div id="login" class="login hidden">
@@ -23,9 +23,15 @@
       <button type="button" id="tab-register" class="login-tab">Register</button>
     </div>
     <form id="login-form">
+      <div class="login-tabs" role="group" aria-label="Login type">
+        <button type="button" id="login-mode-password" class="login-tab active">Password</button>
+        <button type="button" id="login-mode-passcode" class="login-tab">Passcode</button>
+      </div>
       <input type="text" id="login-username" autocomplete="username" placeholder="Username" required>
       <input type="password" id="login-password" autocomplete="current-password" placeholder="Password" required>
+      <input type="password" id="login-passcode" class="hidden" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="current-password" placeholder="4–6 digit passcode">
       <button type="submit" class="btn primary big">Open the board</button>
+      <p class="muted hidden" id="passcode-note">Passcode login works after you set a passcode in Settings.</p>
     </form>
     <form id="register-form" class="hidden">
       <div class="login-tabs" role="group" aria-label="Register type">
@@ -46,10 +52,10 @@
   <section class="login-features" aria-labelledby="login-features-title">
     <p class="login-eyebrow">Your family, organized</p>
     <h2 id="login-features-title">Everything your family needs, on one board</h2>
-    <p class="login-features-intro">FamilyBoard turns a kitchen tablet, phone, or computer into a shared family command center — without a subscription or cloud account.</p>
+    <p class="login-features-intro">FamilyBoard turns a kitchen tablet, phone, or computer into a shared family command center.</p>
     <p class="login-video"><a class="btn primary login-video-btn" href="https://youtu.be/_eegzHyrQkY" target="_blank" rel="noopener noreferrer">▶ Watch the demo video</a></p>
     <figure class="board-preview">
-      <img src="board-preview.svg?v=1.3.2" width="1100" height="688" alt="Screenshot of the FamilyBoard calendar showing a color-coded month view for the demo family, with chores, lists, meals, and photos in the navigation">
+      <img src="board-preview.svg?v=1.4.0" width="1100" height="688" alt="Screenshot of the FamilyBoard calendar showing a color-coded month view for the demo family, with chores, lists, meals, and photos in the navigation">
       <figcaption>The board at a glance — calendar, chores, lists, meals, and photos for the whole family.</figcaption>
     </figure>
     <div class="feature-grid">
@@ -76,7 +82,7 @@
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">🖼️</div>
         <h3>Photo frame</h3>
-        <p>Up to 20 favorite photos become a slideshow screensaver when the board is idle.</p>
+        <p>Up to 20 favorite photos in folders you arrange, previewed full-screen and played as the idle slideshow.</p>
       </article>
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">🌤️</div>
@@ -86,12 +92,12 @@
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">👨‍👩‍👧‍👦</div>
         <h3>Your own board</h3>
-        <p>Up to 10 users per board. The owner shares an invite code and approves everyone who joins.</p>
+        <p>Up to 10 users per board. The owner shares an invite code and approves everyone who joins. Everyone picks their own color scheme and can log in with a passcode.</p>
       </article>
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">🔁</div>
-        <h3>Calendar import/export</h3>
-        <p>Move events in and out with standard .ics calendar files.</p>
+        <h3>Google Calendar import</h3>
+        <p>The board owner can pull events in from Google Calendar and re-sync anytime, plus .ics import/export.</p>
       </article>
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">🏠</div>
@@ -106,7 +112,7 @@
 <div id="app" class="hidden">
   <header class="topbar">
     <div class="brand">
-      <img src="icon.svg?v=1.3.2" alt="" class="brand-icon">
+      <img src="icon.svg?v=1.4.0" alt="" class="brand-icon">
       <div>
         <div id="family-name" class="family-name">FamilyBoard</div>
         <div id="demo-badge" class="demo-badge hidden">Demo data — clear it in Settings</div>
@@ -194,6 +200,7 @@
         <button id="slideshow-now" class="btn">▶ Start slideshow</button>
       </div>
       <p class="muted">Photos show as a screensaver when the board is idle (set the minutes in Settings). Tap anywhere to wake it. Each board holds up to 20 photos, 5 MB each at most — big phone photos are shrunk automatically before uploading.</p>
+      <div id="photo-folders" class="photo-folders" aria-label="Photo folders"></div>
       <div id="photos-body" class="photos-grid"></div>
     </section>
 
@@ -206,6 +213,37 @@
           <div id="people-body"></div>
           <button id="logout" class="btn">Log out</button>
         </div>
+        <div class="card" id="my-login-card">
+          <h3>My login</h3>
+          <label>My color scheme
+            <select id="my-theme">
+              <option value="">Use board default</option>
+              <option value="sunny">Sunny Day</option>
+              <option value="sunnysky">Sunny Sky</option>
+              <option value="skyblue">Sky Blue</option>
+              <option value="light">Light</option>
+              <option value="weather">Weather (match today)</option>
+              <option value="auto">Auto (follow device)</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+          <p class="muted">Your scheme follows your login on any device and only changes your view.</p>
+          <p class="muted" id="passcode-status"></p>
+          <label>New passcode (4–6 digits)
+            <input id="my-passcode" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="e.g. 2468">
+          </label>
+          <label>Confirm with your password
+            <input id="my-passcode-password" type="password" autocomplete="current-password" placeholder="Your password">
+          </label>
+          <div class="row">
+            <button id="passcode-set" class="btn primary">Set passcode</button>
+            <button id="passcode-remove" class="btn danger-ghost hidden">Remove passcode</button>
+          </div>
+        </div>
+        <div class="card" id="google-card">
+          <h3>Google Calendar</h3>
+          <div id="google-body"></div>
+        </div>
         <div class="card">
           <h3>Family members</h3>
           <div id="members-body"></div>
@@ -217,7 +255,7 @@
           <label>Week starts
             <select id="set-weekstart"><option value="sunday">Sunday</option><option value="monday">Monday</option></select>
           </label>
-          <label>Color scheme
+          <label>Board default color scheme
             <select id="set-theme">
               <option value="sunny">Sunny Day (default)</option>
               <option value="sunnysky">Sunny Sky</option>
@@ -228,7 +266,7 @@
               <option value="dark">Dark</option>
             </select>
           </label>
-          <p class="muted">Sunny Day is the bright, cheery default. Sunny Sky mixes a soft powder-blue sky with buttery pastel yellows. Weather scheme: clear → Sunny Day, partly cloudy → Sky Blue, cloudy/foggy → soft gray, rain → Rainy, snow → Snowy, thunderstorm → Storm, and Dark at night. It needs a weather place set in the Weather card; without one it stays Sunny Day.</p>
+          <p class="muted" id="board-theme-note">This is the board default for anyone who has not picked their own scheme in My login. Sunny Day is the bright, cheery default. Sunny Sky mixes a soft powder-blue sky with buttery pastel yellows. Weather scheme: clear → Sunny Day, partly cloudy → Sky Blue, cloudy/foggy → soft gray, rain → Rainy, snow → Snowy, thunderstorm → Storm, and Dark at night. It needs a weather place set in the Weather card; without one it stays Sunny Day.</p>
           <label>Screensaver after idle (minutes, 0 = never)
             <input id="set-idle" type="number" min="0" max="120" step="1">
           </label>
@@ -263,13 +301,13 @@
         </div>
         <div class="card">
           <h3>About</h3>
-          <p>FamilyBoard <strong>v1.3.2</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
-          <p class="muted">Google/Outlook account sync, notifications, and editing a single occurrence of a recurring event are deferred for a later version. Use .ics import/export to move events today.</p>
+          <p>FamilyBoard <strong>v1.4.0</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
+          <p class="muted">Outlook sync, notifications, and editing a single occurrence of a recurring event are deferred for a later version. Google Calendar import (owner, Settings) and .ics import/export move events today.</p>
         </div>
       </div>
     </section>
   </main>
-  <footer class="footer">FamilyBoard v1.3.2 · Your data stays in your container's <code>/data</code> volume</footer>
+  <footer class="footer">FamilyBoard v1.4.0 · Your data stays in your container's <code>/data</code> volume</footer>
 </div>
 
 <div id="screensaver" class="screensaver hidden" role="button" aria-label="Screensaver — tap to wake">
@@ -293,9 +331,27 @@
   </div>
 </form></dialog>
 
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Photo preview">
+  <div class="lightbox-top">
+    <div><div id="lb-name" class="lb-name"></div><div id="lb-folder" class="muted"></div></div>
+    <button id="lb-close" class="btn" type="button">✕ Close</button>
+  </div>
+  <div class="lightbox-main">
+    <button id="lb-prev" class="btn icon lb-nav" type="button" aria-label="Previous photo">‹</button>
+    <img id="lb-img" alt="">
+    <button id="lb-next" class="btn icon lb-nav" type="button" aria-label="Next photo">›</button>
+  </div>
+  <div class="lightbox-actions">
+    <button id="lb-move-left" class="btn" type="button" title="Move earlier">◀ Move</button>
+    <button id="lb-move-right" class="btn" type="button" title="Move later">Move ▶</button>
+    <label>Folder <select id="lb-folder-select"></select></label>
+    <button id="lb-delete" class="btn danger-ghost" type="button">🗑️ Delete</button>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="logic.js?v=1.3.2"></script>
-<script src="app.js?v=1.3.2"></script>
+<script src="logic.js?v=1.4.0"></script>
+<script src="app.js?v=1.4.0"></script>
 </body>
 </html>
