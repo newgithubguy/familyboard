@@ -88,6 +88,7 @@ html[data-theme="sunnysky"] .check input,html[data-theme="sunnysky"] .list-item 
 
 main{padding:1rem 1.1rem 2rem;max-width:1600px;margin:0 auto}
 .footer{padding:1rem;text-align:center;color:var(--muted);font-size:.9rem}
+.fical-link{color:var(--text);font-weight:700;text-decoration:underline;text-decoration-color:var(--accent);text-decoration-thickness:2px;text-underline-offset:3px}
 
 /* buttons & forms */
 .btn{min-height:46px;padding:.55rem 1.05rem;border-radius:12px;border:2px solid var(--border);background:var(--surface);font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:.4rem}
@@ -312,3 +313,9 @@ html[data-theme="sunny"] .login-eyebrow,html[data-theme="sunnysky"] .login-eyebr
 .month-grid .daycell{padding:.35rem}
 .month-grid .evt{box-sizing:border-box;min-height:24px;margin:.12rem 0;line-height:1.25}
 .month-grid .daynum{font-size:.95rem;line-height:1.2}
+
+.nav-fical{min-height:48px;padding:.55rem 1.1rem;border-radius:999px;border:2px solid var(--border);background:var(--surface);color:var(--text);font-weight:700;white-space:nowrap;text-decoration:none;display:inline-flex;align-items:center;gap:.35rem}
+.nav-fical:hover{text-decoration:underline;text-decoration-color:var(--accent);text-decoration-thickness:2px;text-underline-offset:3px}
+.nav-fical:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.nav-fical-short{display:none}
+@media (max-width:560px){.nav-fical-full{display:none}.nav-fical-short{display:inline}.nav-fical{padding:.55rem .8rem}}
