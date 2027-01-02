@@ -1,4 +1,4 @@
-# FamilyBoard v1.5.2 — your own Skylight-style family calendar
+# FamilyBoard v1.5.3 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -34,6 +34,10 @@ codes, and can generate a new invite code anytime (the old one stops
 working).
 
 ## What's new
+
+- **v1.5.3** — refreshed the pre-login home page: current board preview
+  screenshot (chores on the calendar, 💰 Manage your finances link) and
+  a Fi-Cal mention under the feature cards. No behavior changes.
 
 - **v1.5.2** — a small link to **Fi-Cal** (fi-cal.com), the maker's finance
   calendar: a **💰 Manage your finances** link beside Settings in the
