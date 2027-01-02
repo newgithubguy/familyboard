@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FamilyBoard — Family Calendar</title>
 <meta name="description" content="A Skylight-style family calendar, chores, lists and meals board for a kitchen wall tablet.">
-<link rel="icon" href="icon.svg?v=1.4.1" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest?v=1.4.1">
+<link rel="icon" href="icon.svg?v=1.5.0" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest?v=1.5.0">
 <meta name="theme-color" content="#fdf6ec">
-<script src="theme-init.js?v=1.4.1"></script>
-<link rel="stylesheet" href="styles.css?v=1.4.1">
+<script src="theme-init.js?v=1.5.0"></script>
+<link rel="stylesheet" href="styles.css?v=1.5.0">
 </head>
 <body>
 <div id="login" class="login hidden">
@@ -22,36 +22,42 @@
       <button type="button" id="tab-login" class="login-tab active">Log in</button>
       <button type="button" id="tab-register" class="login-tab">Register</button>
     </div>
-    <form id="login-form">
-      <div class="login-tabs" role="group" aria-label="Login type">
-        <button type="button" id="login-mode-password" class="login-tab active">Password</button>
-        <button type="button" id="login-mode-email" class="login-tab">Email code</button>
-        <button type="button" id="login-mode-passcode" class="login-tab">Passcode</button>
-      </div>
-      <input type="text" id="login-username" autocomplete="username" placeholder="Username" required>
-      <input type="password" id="login-password" autocomplete="current-password" placeholder="Password" required>
-      <input type="password" id="login-passcode" class="hidden" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="current-password" placeholder="4–6 digit passcode">
-      <button type="submit" id="login-submit" class="btn primary big">Open the board</button>
-      <p class="muted hidden" id="passcode-note">Passcode login works after you set a passcode in Settings.</p>
-    </form>
-    <form id="email-login-form" class="hidden">
+    <div class="login-tabs" id="login-mode-tabs" role="group" aria-label="Login type">
+      <button type="button" id="login-mode-email" class="login-tab active">Email code</button>
+      <button type="button" id="login-mode-passcode" class="login-tab">Passcode</button>
+    </div>
+    <form id="email-login-form">
       <input type="email" id="login-email" autocomplete="email" placeholder="Your email address">
       <button type="button" id="email-code-request" class="btn primary big">Email me a code</button>
       <input type="text" id="login-email-code" class="hidden" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code from your email">
       <button type="submit" id="email-code-verify" class="btn primary big hidden">Log in with code</button>
-      <p class="muted">We email you a 6-digit code that works for 10 minutes. Add your email first in Settings → My login.</p>
+      <p class="muted">We email you a 6-digit code that works for 10 minutes. New here? Register with your name and email — once approved, your first login code arrives by email.</p>
+    </form>
+    <form id="login-form" class="hidden">
+      <input type="email" id="login-username" autocomplete="email" placeholder="Your email address" required>
+      <input type="password" id="login-passcode" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="current-password" placeholder="Your 4–6 digit passcode" required>
+      <button type="submit" id="login-submit" class="btn primary big">Open the board</button>
+      <p class="muted">Use the passcode you created after your first login.</p>
+    </form>
+    <p class="legacy-login" id="legacy-login-line"><button type="button" id="legacy-toggle" class="linklike">Existing user? Sign in with your old password</button></p>
+    <form id="legacy-login-form" class="hidden">
+      <input type="text" id="legacy-username" autocomplete="username" placeholder="Your old username">
+      <input type="password" id="legacy-password" autocomplete="current-password" placeholder="Your old password">
+      <button type="submit" class="btn big">Sign in</button>
+      <p class="muted">For accounts created before v1.5.0 that have not added an email or passcode yet. After signing in, add your email and create a passcode — then the old password stops working.</p>
     </form>
     <form id="register-form" class="hidden">
       <div class="login-tabs" role="group" aria-label="Register type">
         <button type="button" id="reg-mode-create" class="login-tab active">Create my board</button>
         <button type="button" id="reg-mode-join" class="login-tab">Join a board</button>
       </div>
-      <input type="text" id="reg-username" autocomplete="username" placeholder="Pick a username" maxlength="30" required>
-      <input type="password" id="reg-password" autocomplete="new-password" placeholder="Password (8+ characters)" minlength="8" required>
+      <input type="text" id="reg-first" autocomplete="given-name" placeholder="First name" maxlength="60" required>
+      <input type="text" id="reg-last" autocomplete="family-name" placeholder="Last name" maxlength="60" required>
+      <input type="email" id="reg-email" autocomplete="email" placeholder="Email address" maxlength="254" required>
       <input type="text" id="reg-account" placeholder="Name your board (e.g. The Johnsons)" maxlength="80">
       <input type="text" id="reg-invite" class="hidden" placeholder="Invite code from the board owner" maxlength="20" autocomplete="off">
-      <button type="submit" id="reg-submit" class="btn primary big">Create my board</button>
-      <p class="muted" id="reg-note">You will own this board and approve up to 9 more people who join with your invite code.</p>
+      <button type="submit" id="reg-submit" class="btn primary big">Request my board</button>
+      <p class="muted" id="reg-note">Register with your name and email — no password to create. Once your board is approved, a login code is emailed to you; then you create your own passcode.</p>
     </form>
     <p id="login-error" class="error" role="alert"></p>
     <p id="login-ok" class="login-ok" role="status"></p>
@@ -63,7 +69,7 @@
     <p class="login-features-intro">FamilyBoard turns a kitchen tablet, phone, or computer into a shared family command center.</p>
     <p class="login-video"><a class="btn primary login-video-btn" href="https://youtu.be/_eegzHyrQkY" target="_blank" rel="noopener noreferrer">▶ Watch the demo video</a></p>
     <figure class="board-preview">
-      <img src="board-preview.svg?v=1.4.1" width="1100" height="688" alt="Screenshot of the FamilyBoard calendar showing a color-coded month view for the demo family, with chores, lists, meals, and photos in the navigation">
+      <img src="board-preview.svg?v=1.5.0" width="1100" height="688" alt="Screenshot of the FamilyBoard calendar showing a color-coded month view for the demo family, with chores, lists, meals, and photos in the navigation">
       <figcaption>The board at a glance — calendar, chores, lists, meals, and photos for the whole family.</figcaption>
     </figure>
     <div class="feature-grid">
@@ -100,7 +106,7 @@
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">👨‍👩‍👧‍👦</div>
         <h3>Your own board</h3>
-        <p>Up to 10 users per board. The owner shares an invite code and approves everyone who joins. Everyone picks their own color scheme and can log in with a password, an emailed code, or a passcode.</p>
+        <p>Up to 10 users per board. Register with your name and email — no password. The owner shares an invite code and approves everyone who joins, and everyone picks their own color scheme and logs in with an emailed code or their own passcode.</p>
       </article>
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">🔁</div>
@@ -120,7 +126,7 @@
 <div id="app" class="hidden">
   <header class="topbar">
     <div class="brand">
-      <img src="icon.svg?v=1.4.1" alt="" class="brand-icon">
+      <img src="icon.svg?v=1.5.0" alt="" class="brand-icon">
       <div>
         <div id="family-name" class="family-name">FamilyBoard</div>
         <div id="demo-badge" class="demo-badge hidden">Demo data — clear it in Settings</div>
@@ -145,6 +151,8 @@
     <button data-view="photos" class="navbtn">🖼️ Photos</button>
     <button data-view="settings" class="navbtn">⚙️ Settings<span id="pending-badge" class="pending-badge hidden" title="People waiting for approval"></span></button>
   </nav>
+
+  <div id="migration-banner" class="migration-banner hidden" role="alert"></div>
 
   <main id="main">
     <section id="view-calendar" class="view">
@@ -221,6 +229,10 @@
           <div id="people-body"></div>
           <button id="logout" class="btn">Log out</button>
         </div>
+        <div class="card hidden" id="board-requests-card">
+          <h3>Board requests</h3>
+          <div id="board-requests-body"></div>
+        </div>
         <div class="card" id="my-login-card">
           <h3>My login</h3>
           <label>My color scheme
@@ -236,28 +248,45 @@
             </select>
           </label>
           <p class="muted">Your scheme follows your login on any device and only changes your view.</p>
+          <hr>
+          <label>First name <input id="my-first" type="text" autocomplete="given-name" maxlength="60"></label>
+          <label>Last name <input id="my-last" type="text" autocomplete="family-name" maxlength="60"></label>
+          <div class="row"><button id="name-save" class="btn">Save name</button></div>
+          <hr>
           <p class="muted" id="passcode-status"></p>
           <label>New passcode (4–6 digits)
             <input id="my-passcode" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="e.g. 2468">
           </label>
-          <label>Confirm with your password
-            <input id="my-passcode-password" type="password" autocomplete="current-password" placeholder="Your password">
+          <label id="passcode-confirm-label">Confirm with your current passcode
+            <input id="my-passcode-current" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="current-password" placeholder="Current passcode (only to change/remove)">
           </label>
           <div class="row">
             <button id="passcode-set" class="btn primary">Set passcode</button>
             <button id="passcode-remove" class="btn danger-ghost hidden">Remove passcode</button>
+            <button id="passcode-code-request" class="btn hidden">Email me a confirmation code</button>
+          </div>
+          <div id="passcode-code-box" class="hidden">
+            <label>Confirmation code from your email
+              <input id="my-passcode-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code">
+            </label>
           </div>
           <hr>
           <p class="muted" id="email-status"></p>
           <label>Email for email-code login
             <input id="my-email" type="email" autocomplete="email" placeholder="you@example.com">
           </label>
-          <label>Confirm with your password
-            <input id="my-email-password" type="password" autocomplete="current-password" placeholder="Your password">
+          <label id="email-confirm-passcode-label">Confirm change with your passcode
+            <input id="my-email-passcode" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="current-password" placeholder="Passcode (only to change/remove a confirmed email)">
           </label>
           <div class="row">
             <button id="email-save" class="btn primary">Save email</button>
             <button id="email-remove" class="btn danger-ghost hidden">Remove email</button>
+            <button id="email-change-code-request" class="btn hidden">Email me a confirmation code</button>
+          </div>
+          <div id="email-change-code-box" class="hidden">
+            <label>Confirmation code sent to your current email
+              <input id="my-email-change-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code">
+            </label>
           </div>
           <div id="email-confirm-box" class="hidden">
             <label>Confirmation code from your email
@@ -330,13 +359,13 @@
         </div>
         <div class="card">
           <h3>About</h3>
-          <p>FamilyBoard <strong>v1.4.1</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
+          <p>FamilyBoard <strong>v1.5.0</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
           <p class="muted">Outlook sync, notifications, and editing a single occurrence of a recurring event are deferred for a later version. Google Calendar import (owner, Settings) and .ics import/export move events today.</p>
         </div>
       </div>
     </section>
   </main>
-  <footer class="footer">FamilyBoard v1.4.1 · Your data stays in your container's <code>/data</code> volume</footer>
+  <footer class="footer">FamilyBoard v1.5.0 · Your data stays in your container's <code>/data</code> volume</footer>
 </div>
 
 <div id="screensaver" class="screensaver hidden" role="button" aria-label="Screensaver — tap to wake">
@@ -378,9 +407,27 @@
   </div>
 </div>
 
+<div id="passcode-setup" class="setup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="setup-title">
+  <div class="setup-card">
+    <h3 id="setup-title">Create your passcode</h3>
+    <p>Welcome to FamilyBoard! Create a 4–6 digit passcode. From now on you can log in with an emailed code <strong>or</strong> this passcode — no password needed.</p>
+    <label>New passcode
+      <input id="setup-passcode" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="4–6 digits">
+    </label>
+    <label>Enter it again
+      <input id="setup-passcode2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="Same passcode again">
+    </label>
+    <p id="setup-error" class="error" role="alert"></p>
+    <div class="row">
+      <button id="setup-save" class="btn primary big">Save passcode</button>
+      <button id="setup-skip" class="btn">Later</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="logic.js?v=1.4.1"></script>
-<script src="app.js?v=1.4.1"></script>
+<script src="logic.js?v=1.5.0"></script>
+<script src="app.js?v=1.5.0"></script>
 </body>
 </html>

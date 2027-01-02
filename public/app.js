@@ -114,8 +114,9 @@ function applyTheme() {
   try {
     localStorage.setItem('fb-theme', effectiveTheme());
     if (meUser) {
-      localStorage.setItem('fb-last-user', meUser.username);
-      localStorage.setItem('fb-theme-' + meUser.username, effectiveTheme());
+      const key = meUser.email || meUser.username;
+      localStorage.setItem('fb-last-user', key);
+      localStorage.setItem('fb-theme-' + key, effectiveTheme());
     }
     localStorage.setItem('fb-resolved-theme', resolved);
   } catch (_) {}
@@ -127,6 +128,7 @@ function renderAll() {
   ['calendar', 'chores', 'lists', 'meals', 'photos', 'settings'].forEach(v =>
     $('#view-' + v).classList.toggle('hidden', v !== view));
   applyTheme();
+  renderMigrationBanner();
   if (view === 'calendar') renderCalendar();
   if (view === 'chores') renderChores();
   if (view === 'lists') renderLists();
@@ -138,10 +140,10 @@ async function refresh() {
   try {
     state = await api('/api/state'); renderAll();
     // Keep the approvals badge current for the admin.
-    if (meUser && meUser.role === 'owner') {
+    if (meUser && (meUser.role === 'owner' || meUser.isSiteAdmin)) {
       const me = await (await fetch('/api/me')).json().catch(() => ({}));
       pendingCount = me.pendingCount || 0; renderPendingBadge();
-      if (view === 'settings') renderPeople();
+      if (view === 'settings') { renderPeople(); renderBoardRequests(); }
     }
   } catch (_) { /* login screen handles 401 */ }
 }
@@ -609,26 +611,33 @@ function renderSettings() {
     ? 'This is the board default for anyone who has not picked their own scheme in My login. '
     : 'Only the board owner can change the board default. Pick your own scheme in My login. ') +
     'Sunny Day is the bright, cheery default. Sunny Sky mixes a soft powder-blue sky with buttery pastel yellows. Weather scheme: clear → Sunny Day, partly cloudy → Sky Blue, cloudy/foggy → soft gray, rain → Rainy, snow → Snowy, thunderstorm → Storm, and Dark at night. It needs a weather place set in the Weather card; without one it stays Sunny Day.';
+  $('#my-first').value = (meUser && meUser.firstName) || '';
+  $('#my-last').value = (meUser && meUser.lastName) || '';
   $('#passcode-status').textContent = meUser && meUser.hasPasscode
-    ? 'Passcode login is on for ' + meUser.username + '. Set a new one below to change it.'
-    : 'No passcode set. Add one to log in with a quick 4–6 digit code instead of your password.';
+    ? 'Passcode login is on. Set a new one below to change it (confirm with your current passcode or an emailed code).'
+    : 'No passcode set yet. Create one to log in quickly with your email + passcode.';
   $('#passcode-remove').classList.toggle('hidden', !(meUser && meUser.hasPasscode));
+  $('#passcode-confirm-label').classList.toggle('hidden', !(meUser && meUser.hasPasscode));
+  $('#passcode-code-request').classList.toggle('hidden', !(meUser && meUser.hasPasscode && meUser.email && mailConfigured));
   $('#email-status').textContent = !mailConfigured
-    ? 'Email-code login is not set up on this board yet (the owner adds the mail settings). You can still save your email below; it can be confirmed once email is set up.'
+    ? 'Email sending is not set up yet (the site admin adds RESEND_API_KEY + EMAIL_FROM). New registrations need it to receive their login code. You can still save your email below; it can be confirmed once email is set up.'
     : meUser && meUser.email
       ? 'Email login is on for ' + meUser.email + '. On the login screen, choose Email code and we will email you a 6-digit code.'
       : meUser && meUser.pendingEmail
         ? meUser.pendingEmail + ' is waiting for confirmation — enter the code from your email below.'
-        : 'Add your email to log in with a code we email you — no password to type.';
+        : 'Add your email to log in with a code we email you.';
   if (meUser && (meUser.pendingEmail || meUser.email)) $('#my-email').value = meUser.pendingEmail || meUser.email;
   $('#email-confirm-box').classList.toggle('hidden', !(meUser && meUser.pendingEmail));
   $('#email-remove').classList.toggle('hidden', !(meUser && (meUser.email || meUser.pendingEmail)));
+  $('#email-confirm-passcode-label').classList.toggle('hidden', !(meUser && meUser.email));
+  $('#email-change-code-request').classList.toggle('hidden', !(meUser && meUser.email && mailConfigured));
   renderPeople();
+  renderBoardRequests();
   renderGoogle();
 }
 async function renderPeople() {
   $('#account-line').textContent = meUser
-    ? 'Logged in as ' + meUser.username + (meAccount ? ' · board: ' + meAccount.name : '') + (meUser.role === 'owner' ? ' — owner' : '')
+    ? 'Logged in as ' + (meUser.name || meUser.email || meUser.username) + (meAccount ? ' · board: ' + meAccount.name : '') + (meUser.role === 'owner' ? ' — owner' : '') + (meUser.isSiteAdmin ? ' · site admin' : '')
     : '';
   const body = $('#people-body');
   if (!meUser || meUser.role !== 'owner') {
@@ -642,9 +651,10 @@ async function renderPeople() {
   renderPendingBadge();
   const row = u => `
     <div class="person-row">
-      <div class="who"><div class="nm">${esc(u.username)} ${u.role === 'owner' ? '<span class="person-tag">OWNER</span>' : ''}${u.status === 'pending' ? '<span class="person-tag waiting">WAITING</span>' : ''}</div>
-      <div class="em">registered ${esc((u.createdAt || '').slice(0, 10))}</div></div>
+      <div class="who"><div class="nm">${esc(u.name || u.username)} ${u.role === 'owner' ? '<span class="person-tag">OWNER</span>' : ''}${u.status === 'pending' ? '<span class="person-tag waiting">WAITING</span>' : ''}</div>
+      <div class="em">${esc(u.email || 'no email yet')} · registered ${esc((u.createdAt || '').slice(0, 10))}</div></div>
       ${u.status === 'pending' ? `<button class="btn primary" data-approve="${u.id}">Approve</button>` : ''}
+      ${u.status === 'approved' && u.email && u.id !== meUser.id ? `<button class="btn" data-resend-code="${u.id}" title="Email them a fresh login code">Resend login code</button>` : ''}
       ${u.hasPasscode && u.id !== meUser.id ? `<button class="btn" data-remove-passcode="${u.id}" title="Remove their passcode login">Remove passcode</button>` : ''}
       ${u.id !== meUser.id ? `<button class="btn danger-ghost" data-remove-user="${u.id}">${u.status === 'pending' ? 'Reject' : 'Remove'}</button>` : ''}
     </div>`;
@@ -662,22 +672,83 @@ async function renderPeople() {
     toast('New invite code ready'); renderPeople();
   };
   body.querySelectorAll('[data-approve]').forEach(b => b.onclick = async () => {
-    try { await api('/api/users/' + b.dataset.approve + '/approve', { method: 'POST' }); toast('Approved — they can log in now'); }
+    try { const r = await api('/api/users/' + b.dataset.approve + '/approve', { method: 'POST' }); toast(r.message || 'Approved — they can log in now', 8000); }
     catch (err) { toast(err.message); }
     renderPeople();
   });
+  body.querySelectorAll('[data-resend-code]').forEach(b => b.onclick = async () => {
+    try { const r = await api('/api/users/' + b.dataset.resendCode + '/resend-code', { method: 'POST' }); toast(r.message || 'Login code emailed', 8000); }
+    catch (err) { toast(err.message, 8000); }
+  });
   body.querySelectorAll('[data-remove-passcode]').forEach(b => b.onclick = async () => {
     const u = people.find(x => x.id === b.dataset.removePasscode);
-    if (!confirm('Remove ' + u.username + '\'s passcode? They will log in with their password only.')) return;
+    if (!confirm('Remove ' + (u.name || u.username) + '\'s passcode? They will log in with an emailed code and be asked to create a new passcode.')) return;
     await api('/api/users/' + u.id + '/passcode/remove', { method: 'POST' });
-    toast('Passcode removed for ' + u.username); renderPeople();
+    toast('Passcode removed for ' + (u.name || u.username)); renderPeople();
   });
   body.querySelectorAll('[data-remove-user]').forEach(b => b.onclick = async () => {
     const u = people.find(x => x.id === b.dataset.removeUser);
-    if (!confirm((u.status === 'pending' ? 'Reject ' : 'Remove ') + u.username + '?' + (u.status === 'approved' ? ' They will no longer be able to log in.' : ''))) return;
+    if (!confirm((u.status === 'pending' ? 'Reject ' : 'Remove ') + (u.name || u.username) + '?' + (u.status === 'approved' ? ' They will no longer be able to log in.' : ''))) return;
     await api('/api/users/' + u.id, { method: 'DELETE' });
     toast(u.status === 'pending' ? 'Rejected' : 'Removed'); renderPeople();
   });
+}
+async function renderBoardRequests() {
+  const card = $('#board-requests-card');
+  if (!meUser || !meUser.isSiteAdmin) { card.classList.add('hidden'); return; }
+  card.classList.remove('hidden');
+  const body = $('#board-requests-body');
+  let data;
+  try { data = await api('/api/board-requests'); } catch (_) { return; }
+  const reqRow = r => `
+    <div class="person-row">
+      <div class="who"><div class="nm">${esc(r.name)} <span class="person-tag waiting">WAITING</span></div>
+      <div class="em">${esc(r.email)} · board: “${esc(r.boardName)}” · requested ${esc((r.createdAt || '').slice(0, 10))}</div></div>
+      <button class="btn primary" data-approve-board="${r.id}">Approve board</button>
+      <button class="btn danger-ghost" data-reject-board="${r.id}">Reject</button>
+    </div>`;
+  const ownerRow = o => `
+    <div class="person-row">
+      <div class="who"><div class="nm">${esc(o.name)}</div>
+      <div class="em">${esc(o.email || 'no email yet')} · board: “${esc(o.boardName)}”</div></div>
+      ${o.email ? `<button class="btn" data-resend-owner="${o.id}">Resend login code</button>` : ''}
+    </div>`;
+  body.innerHTML =
+    '<p class="muted">You are the site admin. New boards wait here for your approval; approving creates the board and emails the owner a one-time login code.</p>' +
+    (data.mailConfigured ? '' : '<p class="error">Email sending is not set up yet (RESEND_API_KEY + EMAIL_FROM in the stack), so approval codes cannot be emailed until it is.</p>') +
+    (data.requests.length ? '<p><strong>Waiting for your approval:</strong></p>' + data.requests.map(reqRow).join('')
+      : '<p class="muted">No board requests waiting.</p>') +
+    '<p style="margin-top:.8rem"><strong>Board owners:</strong></p>' + data.owners.map(ownerRow).join('');
+  body.querySelectorAll('[data-approve-board]').forEach(b => b.onclick = async () => {
+    try { const r = await api('/api/board-requests/' + b.dataset.approveBoard + '/approve', { method: 'POST' }); toast(r.message || 'Board approved', 9000); }
+    catch (err) { toast(err.message, 8000); }
+    renderBoardRequests(); refresh();
+  });
+  body.querySelectorAll('[data-reject-board]').forEach(b => b.onclick = async () => {
+    if (!confirm('Reject this board request? They can register again later.')) return;
+    try { await api('/api/board-requests/' + b.dataset.rejectBoard, { method: 'DELETE' }); toast('Board request rejected'); }
+    catch (err) { toast(err.message, 8000); }
+    renderBoardRequests(); refresh();
+  });
+  body.querySelectorAll('[data-resend-owner]').forEach(b => b.onclick = async () => {
+    try { const r = await api('/api/board-requests/owners/' + b.dataset.resendOwner + '/resend-code', { method: 'POST' }); toast(r.message || 'Login code emailed', 8000); }
+    catch (err) { toast(err.message, 8000); }
+  });
+}
+function renderMigrationBanner() {
+  const b = $('#migration-banner');
+  if (meUser && meUser.needsMigration) {
+    b.innerHTML = '⚠️ <strong>One-time login update:</strong> passwords are going away. ' +
+      'Please add and confirm your email and create a passcode in <button type="button" class="linklike" id="banner-settings">Settings → My login</button> ' +
+      'so you can keep logging in with an emailed code or your passcode.';
+    b.classList.remove('hidden');
+    const btn = $('#banner-settings');
+    if (btn) btn.onclick = () => { view = 'settings'; renderAll(); };
+  } else b.classList.add('hidden');
+}
+function maybePromptPasscodeSetup() {
+  if (meUser && meUser.needsPasscodeSetup && !meUser.hasPasscode)
+    $('#passcode-setup').classList.remove('hidden');
 }
 async function renderGoogle() {
   const body = $('#google-body');
@@ -740,33 +811,62 @@ $('#my-theme').onchange = async e => {
     toast(r.theme ? 'Your color scheme is saved' : 'Using the board default scheme');
   } catch (err) { toast(err.message); }
 };
+$('#name-save').onclick = async () => {
+  try {
+    const r = await api('/api/me/name', { method: 'PUT', body: JSON.stringify({
+      firstName: val('my-first'), lastName: val('my-last') }) });
+    meUser = r.user; toast('Name saved'); renderSettings();
+  } catch (err) { toast(err.message, 7000); }
+};
+const confirmPayload = (currentId, codeId) => {
+  const out = {};
+  if (val(currentId)) out.currentPasscode = val(currentId);
+  if (codeId && val(codeId)) out.code = val(codeId);
+  return out;
+};
+$('#passcode-code-request').onclick = async () => {
+  try {
+    const r = await api('/api/me/code/request', { method: 'POST', body: JSON.stringify({ purpose: 'passcode' }) });
+    $('#passcode-code-box').classList.remove('hidden');
+    toast(r.message || 'Code sent', 7000);
+  } catch (err) { toast(err.message, 7000); }
+};
+$('#email-change-code-request').onclick = async () => {
+  try {
+    const r = await api('/api/me/code/request', { method: 'POST', body: JSON.stringify({ purpose: 'email-change' }) });
+    $('#email-change-code-box').classList.remove('hidden');
+    toast(r.message || 'Code sent', 7000);
+  } catch (err) { toast(err.message, 7000); }
+};
 $('#passcode-set').onclick = async () => {
   try {
-    await api('/api/me/passcode', { method: 'POST', body: JSON.stringify({
-      passcode: val('my-passcode'), password: val('my-passcode-password') }) });
-    meUser.hasPasscode = true;
-    $('#my-passcode').value = ''; $('#my-passcode-password').value = '';
-    toast('Passcode set — you can log in with it next time');
-    renderSettings();
+    const r = await api('/api/me/passcode', { method: 'POST', body: JSON.stringify(Object.assign(
+      { passcode: val('my-passcode') }, confirmPayload('my-passcode-current', 'my-passcode-code'))) });
+    if (r.user) meUser = r.user; else meUser.hasPasscode = true;
+    $('#my-passcode').value = ''; $('#my-passcode-current').value = ''; $('#my-passcode-code').value = '';
+    toast('Passcode set — log in with your email + passcode next time');
+    renderSettings(); renderMigrationBanner();
   } catch (err) { toast(err.message, 7000); }
 };
 $('#passcode-remove').onclick = async () => {
-  if (!confirm('Remove your passcode? You will log in with your password only.')) return;
+  if (!confirm('Remove your passcode? You will log in with an emailed code.')) return;
   try {
-    await api('/api/me/passcode', { method: 'DELETE', body: JSON.stringify({ password: val('my-passcode-password') }) });
-    meUser.hasPasscode = false;
-    $('#my-passcode-password').value = '';
+    const r = await api('/api/me/passcode', { method: 'DELETE',
+      body: JSON.stringify(confirmPayload('my-passcode-current', 'my-passcode-code')) });
+    if (r.user) meUser = r.user; else meUser.hasPasscode = false;
+    $('#my-passcode-current').value = ''; $('#my-passcode-code').value = '';
     toast('Passcode removed');
     renderSettings();
   } catch (err) { toast(err.message, 7000); }
 };
 $('#email-save').onclick = async () => {
   try {
-    const r = await api('/api/me/email', { method: 'POST', body: JSON.stringify({
-      email: val('my-email'), password: val('my-email-password') }) });
+    const payload = Object.assign({ email: val('my-email') },
+      confirmPayload('my-email-passcode', 'my-email-change-code'));
+    const r = await api('/api/me/email', { method: 'POST', body: JSON.stringify(payload) });
     meUser.email = r.email; meUser.pendingEmail = r.pendingEmail;
     if (typeof r.mailConfigured === 'boolean') mailConfigured = r.mailConfigured;
-    $('#my-email-password').value = '';
+    $('#my-email-passcode').value = ''; $('#my-email-change-code').value = '';
     toast(r.message || 'Email saved', 7000);
     renderSettings();
   } catch (err) { toast(err.message, 7000); }
@@ -774,10 +874,10 @@ $('#email-save').onclick = async () => {
 $('#email-confirm').onclick = async () => {
   try {
     const r = await api('/api/me/email/confirm', { method: 'POST', body: JSON.stringify({ code: val('my-email-code') }) });
-    meUser.email = r.email; meUser.pendingEmail = null;
+    if (r.user) meUser = r.user; else { meUser.email = r.email; meUser.pendingEmail = null; }
     $('#my-email-code').value = '';
     toast('Email confirmed — email-code login is on');
-    renderSettings();
+    renderSettings(); renderMigrationBanner();
   } catch (err) { toast(err.message, 7000); }
 };
 $('#email-resend').onclick = async () => {
@@ -789,12 +889,29 @@ $('#email-resend').onclick = async () => {
 $('#email-remove').onclick = async () => {
   if (!confirm('Remove your email? Email-code login will turn off.')) return;
   try {
-    await api('/api/me/email', { method: 'DELETE', body: JSON.stringify({ password: val('my-email-password') }) });
-    meUser.email = null; meUser.pendingEmail = null;
-    $('#my-email').value = ''; $('#my-email-password').value = '';
+    const r = await api('/api/me/email', { method: 'DELETE',
+      body: JSON.stringify(confirmPayload('my-email-passcode', 'my-email-change-code')) });
+    if (r.user) meUser = r.user; else { meUser.email = null; meUser.pendingEmail = null; }
+    $('#my-email').value = ''; $('#my-email-passcode').value = ''; $('#my-email-change-code').value = '';
     toast('Email removed');
     renderSettings();
   } catch (err) { toast(err.message, 7000); }
+};
+// First-login passcode setup prompt
+$('#setup-skip').onclick = () => $('#passcode-setup').classList.add('hidden');
+$('#setup-save').onclick = async () => {
+  const a = val('setup-passcode'), b2 = val('setup-passcode2');
+  if (!/^\d{4,6}$/.test(a)) { $('#setup-error').textContent = 'Passcode needs 4 to 6 digits.'; return; }
+  if (a !== b2) { $('#setup-error').textContent = 'Those passcodes do not match — try again.'; return; }
+  try {
+    const r = await api('/api/me/passcode', { method: 'POST', body: JSON.stringify({ passcode: a }) });
+    if (r.user) meUser = r.user; else { meUser.hasPasscode = true; meUser.needsPasscodeSetup = false; }
+    $('#setup-passcode').value = ''; $('#setup-passcode2').value = ''; $('#setup-error').textContent = '';
+    $('#passcode-setup').classList.add('hidden');
+    toast('Passcode created — next time, log in with an emailed code or your passcode');
+    renderMigrationBanner();
+    if (view === 'settings') renderSettings();
+  } catch (err) { $('#setup-error').textContent = err.message; }
 };
 const PALETTE = ['#e4572e', '#2e86ab', '#7b5ea7', '#2a9d5c', '#d9930d', '#c94f7c', '#3a7ca5', '#6a994e'];
 function openMember(m) {
@@ -979,19 +1096,23 @@ $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }
 
 // ---------- login & boot ----------
 let regMode = 'create';
+let loginMode = 'email';
 function showLogin(firstBoard) {
   $('#login').classList.remove('hidden'); $('#app').classList.add('hidden');
   if (firstBoard) {
-    $('#login-intro').textContent = 'Welcome! Create your board to get started — you will own it and approve everyone who joins.';
+    $('#login-intro').textContent = 'Welcome! Register with your name and email to create the first board — you will be its owner and the site admin who approves new boards.';
     showAuthTab('register');
   }
 }
 function showAuthTab(which) {
   $('#tab-login').classList.toggle('active', which === 'login');
   $('#tab-register').classList.toggle('active', which === 'register');
-  $('#login-form').classList.toggle('hidden', which !== 'login');
   $('#email-login-form').classList.toggle('hidden', which !== 'login' || loginMode !== 'email');
+  $('#login-form').classList.toggle('hidden', which !== 'login' || loginMode !== 'passcode');
   $('#register-form').classList.toggle('hidden', which !== 'register');
+  $('#login-mode-tabs').classList.toggle('hidden', which !== 'login');
+  $('#legacy-login-line').classList.toggle('hidden', which !== 'login');
+  if (which !== 'login') $('#legacy-login-form').classList.add('hidden');
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
 }
 function showRegMode(mode) {
@@ -1000,10 +1121,10 @@ function showRegMode(mode) {
   $('#reg-mode-join').classList.toggle('active', mode === 'join');
   $('#reg-account').classList.toggle('hidden', mode !== 'create');
   $('#reg-invite').classList.toggle('hidden', mode !== 'join');
-  $('#reg-submit').textContent = mode === 'create' ? 'Create my board' : 'Request to join';
+  $('#reg-submit').textContent = mode === 'create' ? 'Request my board' : 'Request to join';
   $('#reg-note').textContent = mode === 'create'
-    ? 'You will own this board and approve up to 9 more people who join with your invite code.'
-    : 'After registering, the board owner approves you before you can log in.';
+    ? 'Register with your name and email — no password to create. Once your board is approved, a login code is emailed to you; then you create your own passcode.'
+    : 'Register with your name and email plus the invite code. Once the board owner approves you, a login code is emailed to you; then you create your own passcode.';
 }
 $('#tab-login').onclick = () => showAuthTab('login');
 $('#tab-register').onclick = () => showAuthTab('register');
@@ -1013,29 +1134,20 @@ async function enterBoard(user, account) {
   meUser = user; meAccount = account || meAccount;
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   await refresh(); loadWeather(); armIdle();
+  maybePromptPasscodeSetup();
   if (params.get('screensaver') === '1') startScreensaver();
 }
-let loginMode = 'password';
 function showLoginMode(mode) {
   loginMode = mode;
-  $('#login-mode-password').classList.toggle('active', mode === 'password');
   $('#login-mode-email').classList.toggle('active', mode === 'email');
   $('#login-mode-passcode').classList.toggle('active', mode === 'passcode');
-  const emailMode = mode === 'email';
-  $('#login-username').classList.toggle('hidden', emailMode);
-  $('#login-password').classList.toggle('hidden', mode !== 'password');
-  $('#login-passcode').classList.toggle('hidden', mode !== 'passcode');
-  $('#login-submit').classList.toggle('hidden', emailMode);
-  $('#email-login-form').classList.toggle('hidden', !emailMode);
-  $('#login-username').required = !emailMode;
-  $('#login-password').required = mode === 'password';
-  $('#login-passcode').required = mode === 'passcode';
-  $('#passcode-note').classList.toggle('hidden', mode !== 'passcode');
+  $('#email-login-form').classList.toggle('hidden', mode !== 'email');
+  $('#login-form').classList.toggle('hidden', mode !== 'passcode');
   $('#login-error').textContent = '';
 }
-$('#login-mode-password').onclick = () => showLoginMode('password');
 $('#login-mode-email').onclick = () => showLoginMode('email');
 $('#login-mode-passcode').onclick = () => showLoginMode('passcode');
+$('#legacy-toggle').onclick = () => $('#legacy-login-form').classList.toggle('hidden');
 $('#email-code-request').onclick = async () => {
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
   const r = await fetch('/api/login/email/request', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1048,41 +1160,55 @@ $('#email-code-request').onclick = async () => {
     $('#login-email-code').focus();
   } else $('#login-error').textContent = d.error || 'Could not request a code — try again.';
 };
+async function finishLogin(d) {
+  const me = await (await fetch('/api/me')).json().catch(() => ({}));
+  mailConfigured = !!me.mailConfigured;
+  pendingCount = me.pendingCount || 0; renderPendingBadge();
+  enterBoard(d.user, me.account);
+}
 $('#email-login-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
   const r = await fetch('/api/login/email/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: $('#login-email').value, code: $('#login-email-code').value }) });
   const d = await r.json().catch(() => ({}));
-  if (r.ok) { const me = await (await fetch('/api/me')).json().catch(() => ({})); mailConfigured = !!me.mailConfigured; enterBoard(d.user, me.account); }
+  if (r.ok) finishLogin(d);
   else $('#login-error').textContent = d.error || 'That code did not work — try again.';
 });
 $('#login-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
-  const r = await fetch(loginMode === 'passcode' ? '/api/login/passcode' : '/api/login',
-    { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(loginMode === 'passcode'
-      ? { username: $('#login-username').value, passcode: $('#login-passcode').value }
-      : { username: $('#login-username').value, password: $('#login-password').value }) });
+  const r = await fetch('/api/login/passcode', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: $('#login-username').value, passcode: $('#login-passcode').value }) });
   const d = await r.json().catch(() => ({}));
-  if (r.ok) { const me = await (await fetch('/api/me')).json().catch(() => ({})); mailConfigured = !!me.mailConfigured; enterBoard(d.user, me.account); }
+  if (r.ok) finishLogin(d);
+  else $('#login-error').textContent = d.error || 'Login failed — try again.';
+});
+$('#legacy-login-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#login-error').textContent = ''; $('#login-ok').textContent = '';
+  const r = await fetch('/api/login/legacy', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: $('#legacy-username').value, password: $('#legacy-password').value }) });
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) finishLogin(d);
   else $('#login-error').textContent = d.error || 'Login failed — try again.';
 });
 $('#register-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
-  const payload = { username: $('#reg-username').value, password: $('#reg-password').value, mode: regMode };
+  const payload = { firstName: $('#reg-first').value, lastName: $('#reg-last').value,
+    email: $('#reg-email').value, mode: regMode };
   if (regMode === 'create') payload.accountName = $('#reg-account').value;
   else payload.inviteCode = $('#reg-invite').value;
   const r = await fetch('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload) });
   const d = await r.json().catch(() => ({}));
-  if (r.ok && d.owner) { toast('Your board is ready — welcome!'); enterBoard(d.user, d.account); }
+  if (r.ok && d.owner && d.user) { toast(d.message || 'Your board is ready — welcome!', 9000); enterBoard(d.user, d.account); }
   else if (r.ok) {
     showAuthTab('login');
-    $('#login-ok').textContent = 'Registered! You are waiting for the owner of "' + (d.accountName || 'the board') + '" to approve you. Once approved, log in here.';
-    $('#login-username').value = $('#reg-username').value;
+    showLoginMode('email');
+    $('#login-email').value = payload.email;
+    $('#login-ok').textContent = d.message || 'Registration received. Once approved, a login code will be emailed to you.';
   } else $('#login-error').textContent = d.error || 'Registration failed — try again.';
 });
 (async function boot() {
@@ -1095,5 +1221,6 @@ $('#register-form').addEventListener('submit', async e => {
   if (!meUser) { showLogin(me.firstBoard); return; }
   $('#app').classList.remove('hidden');
   await refresh(); loadWeather(); armIdle();
+  maybePromptPasscodeSetup();
   if (params.get('screensaver') === '1') startScreensaver();
 })();

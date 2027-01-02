@@ -76,12 +76,21 @@ test('sunrise/sunset formatting keeps local wall-clock time', () => {
 });
 
 // ---------- server ----------
-let proc, base, dataDir;
+let proc, base, dataDir, mailStubFile = '';
+const readMails = file => fs.existsSync(file)
+  ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+const lastMailCode = (to, file) => {
+  const m = readMails(file || mailStubFile).filter(x => x.to === to).pop();
+  assert.ok(m, 'mail sent to ' + to);
+  const code = (m.text.match(/\b(\d{6})\b/) || [])[1];
+  assert.ok(code, 'code in mail to ' + to);
+  return code;
+};
 async function startServer(env) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = 'http://127.0.0.1:' + port;
   proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dataDir, RESEND_API_KEY: '', EMAIL_FROM: '', FB_TEST_MAIL_FILE: '', FB_EMAIL_CODE_TTL_MS: '' }, env || {}),
+    env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dataDir, RESEND_API_KEY: '', EMAIL_FROM: '', FB_TEST_MAIL_FILE: mailStubFile, FB_EMAIL_CODE_TTL_MS: '' }, env || {}),
     stdio: ['ignore', 'pipe', 'pipe']
   });
   for (let i = 0; i < 60; i++) {
@@ -103,12 +112,21 @@ const cookieOf = r => (r.headers.get('set-cookie') || '').split(';')[0];
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-test-'));
+  mailStubFile = path.join(dataDir, 'mail.log');
   await startServer();
-  // Suite runs logged in as the owner of the first board.
-  const reg = await post('/api/register', { username: 'admin', password: 'admin-pass-1', mode: 'create', accountName: 'The Test Family' }, null);
+  // Bootstrap: first registration (name + email, no password) is auto-approved
+  // as site admin; with mail configured, first login uses the emailed code.
+  const reg = await post('/api/register', { firstName: 'Admin', lastName: 'Tester', email: 'admin@example.com', mode: 'create', accountName: 'The Test Family' }, null);
   assert.strictEqual(reg.status, 201);
   assert.strictEqual(reg.body.owner, true);
-  adminCookie = cookieOf(reg);
+  assert.strictEqual(reg.body.emailed, true);
+  assert.strictEqual(cookieOf(reg), ''); // no session until the emailed code is used
+  const login = await post('/api/login/email/verify', { email: 'admin@example.com', code: lastMailCode('admin@example.com') }, null);
+  assert.strictEqual(login.status, 200);
+  assert.strictEqual(login.body.user.name, 'Admin Tester');
+  assert.strictEqual(login.body.user.isSiteAdmin, true);
+  assert.strictEqual(login.body.user.needsPasscodeSetup, true);
+  adminCookie = cookieOf(login);
   assert.ok(adminCookie.startsWith('fb_session='));
 });
 after(async () => { await stopServer(); fs.rmSync(dataDir, { recursive: true, force: true }); });
@@ -128,6 +146,13 @@ test('pre-login page shows board screenshot and feature showcase', async () => {
   assert.match(html, /id="login-form"/);
   assert.match(html, /Create my board/);
   assert.match(html, /Join a board/);
+  // v1.5.0: name + email registration, no password tab, legacy link only.
+  assert.match(html, /First name/);
+  assert.match(html, /Last name/);
+  assert.match(html, /register with your name and email/i);
+  assert.ok(!html.includes('id="login-mode-password"'), 'no password login tab');
+  assert.ok(!html.includes('id="reg-password"'), 'no password registration field');
+  assert.match(html, /Existing user\? Sign in with your old password/);
   assert.match(html, /board-preview\.svg/);
   assert.match(html, /alt="Screenshot of the FamilyBoard calendar/);
   for (const feature of ['Family calendar', 'Chores &amp; stars', 'Shared lists',
@@ -411,16 +436,21 @@ test('google calendar: owner sync via secret iCal, resync keeps members, manual 
   await stopServer(); await startServer();
 });
 test('per-user theme isolation + passcode login lifecycle', async () => {
-  // Member joins via invite and is approved.
+  // Member joins via invite (name + email) and is approved; welcome code emailed.
   const people0 = await api('/api/users');
   const invite = people0.body.inviteCode;
-  assert.strictEqual((await post('/api/register', { username: 'member1', password: 'member-pass-1', mode: 'join', inviteCode: invite }, null)).status, 201);
-  assert.strictEqual((await post('/api/register', { username: 'pendingpete', password: 'pending-pass-1', mode: 'join', inviteCode: invite }, null)).status, 201);
+  assert.strictEqual((await post('/api/register', { firstName: 'Mia', lastName: 'Member', email: 'mia@example.com', mode: 'join', inviteCode: invite }, null)).status, 201);
+  assert.strictEqual((await post('/api/register', { firstName: 'Pete', lastName: 'Pending', email: 'pete@example.com', mode: 'join', inviteCode: invite }, null)).status, 201);
   const people = await api('/api/users');
-  const member = people.body.users.find(u => u.username === 'member1');
-  const pending = people.body.users.find(u => u.username === 'pendingpete');
-  await post('/api/users/' + member.id + '/approve', {});
-  const memberLogin = await post('/api/login', { username: 'member1', password: 'member-pass-1' }, null);
+  const member = people.body.users.find(u => u.email === 'mia@example.com');
+  const pending = people.body.users.find(u => u.email === 'pete@example.com');
+  assert.strictEqual(member.name, 'Mia Member');
+  const approve = await post('/api/users/' + member.id + '/approve', {});
+  assert.strictEqual(approve.status, 200);
+  assert.strictEqual(approve.body.emailed, true);
+  const memberLogin = await post('/api/login/email/verify', { email: 'mia@example.com', code: lastMailCode('mia@example.com') }, null);
+  assert.strictEqual(memberLogin.status, 200);
+  assert.strictEqual(memberLogin.body.user.needsPasscodeSetup, true);
   const memberCookie = cookieOf(memberLogin);
   // Non-owner cannot use Google endpoints or change the board default theme.
   assert.strictEqual((await api('/api/google/status', {}, memberCookie)).status, 403);
@@ -437,41 +467,47 @@ test('per-user theme isolation + passcode login lifecycle', async () => {
   assert.strictEqual((await api('/api/state')).body.settings.theme, 'sunnysky');
   await put('/api/me/theme', { theme: null }); // back to board default
   assert.strictEqual((await api('/api/me')).body.user.theme, null);
-  // Passcode: password confirm + format, then login with it.
-  assert.strictEqual((await post('/api/me/passcode', { passcode: '2468', password: 'wrong-pass' })).status, 401);
-  assert.strictEqual((await post('/api/me/passcode', { passcode: '12ab', password: 'admin-pass-1' })).status, 400);
-  assert.strictEqual((await post('/api/me/passcode', { passcode: '2468', password: 'admin-pass-1' })).status, 200);
-  const pcLogin = await post('/api/login/passcode', { username: 'admin', passcode: '2468' }, null);
+  // Name is editable in My login.
+  const renamed = await put('/api/me/name', { firstName: 'Adam', lastName: 'Admin' });
+  assert.strictEqual(renamed.body.user.name, 'Adam Admin');
+  await put('/api/me/name', { firstName: 'Admin', lastName: 'Tester' });
+  // Passcode: first setup needs only the signed-in session; format checked;
+  // changing it needs the current passcode. Login is email + passcode.
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '12ab' })).status, 400);
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '2468' })).status, 200);
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '9999', currentPasscode: '0000' })).status, 401);
+  const pcLogin = await post('/api/login/passcode', { email: 'admin@example.com', passcode: '2468' }, null);
   assert.strictEqual(pcLogin.status, 200);
   assert.ok(cookieOf(pcLogin).startsWith('fb_session='));
-  // Generic errors: wrong passcode, pending user, unknown user.
+  // Generic errors: wrong passcode, pending user, unknown email.
   for (const attempt of [
-    { username: 'admin', passcode: '9999' },
-    { username: 'pendingpete', passcode: '2468' },
-    { username: 'nosuchuser', passcode: '2468' }
+    { email: 'admin@example.com', passcode: '9999' },
+    { email: 'pete@example.com', passcode: '2468' },
+    { email: 'nosuch@example.com', passcode: '2468' }
   ]) {
     const r = await post('/api/login/passcode', attempt, null);
     assert.strictEqual(r.status, 401);
-    assert.match(r.body.error, /Username or passcode is not right/);
+    assert.match(r.body.error, /Email or passcode is not right/);
   }
-  // Member sets a passcode; owner removes it; member passcode login then fails.
-  assert.strictEqual((await post('/api/me/passcode', { passcode: '1357', password: 'member-pass-1' }, memberCookie)).status, 200);
-  assert.strictEqual((await post('/api/login/passcode', { username: 'member1', passcode: '1357' }, null)).status, 200);
+  // Member creates a passcode; owner removes it; member passcode login then fails.
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '1357' }, memberCookie)).status, 200);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'mia@example.com', passcode: '1357' }, null)).status, 200);
   assert.strictEqual((await post('/api/users/' + member.id + '/passcode/remove', {})).status, 200);
-  assert.strictEqual((await post('/api/login/passcode', { username: 'member1', passcode: '1357' }, null)).status, 401);
-  // Owner removes own passcode, sets it again, then throttle: repeated
-  // failures pause passcode login even for the right code.
-  assert.strictEqual((await api('/api/me/passcode', { method: 'DELETE', body: JSON.stringify({ password: 'admin-pass-1' }) })).status, 200);
-  assert.strictEqual((await post('/api/login/passcode', { username: 'admin', passcode: '2468' }, null)).status, 401);
-  assert.strictEqual((await post('/api/me/passcode', { passcode: '2468', password: 'admin-pass-1' })).status, 200);
-  for (let i = 0; i < 3; i++) await post('/api/login/passcode', { username: 'admin', passcode: '0000' }, null);
-  assert.strictEqual((await post('/api/login/passcode', { username: 'admin', passcode: '2468' }, null)).status, 429);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'mia@example.com', passcode: '1357' }, null)).status, 401);
+  // Owner removes own passcode (confirm with current), sets it again, then
+  // throttle: repeated failures pause passcode login even for the right code.
+  assert.strictEqual((await api('/api/me/passcode', { method: 'DELETE', body: JSON.stringify({ currentPasscode: '2468' }) })).status, 200);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'admin@example.com', passcode: '2468' }, null)).status, 401);
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '2468' })).status, 200);
+  for (let i = 0; i < 3; i++) await post('/api/login/passcode', { email: 'admin@example.com', passcode: '0000' }, null);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'admin@example.com', passcode: '2468' }, null)).status, 429);
   // Cleanup so later tests see the original user count.
-  await api('/api/me/passcode', { method: 'DELETE', body: JSON.stringify({ password: 'admin-pass-1' }) });
+  await api('/api/me/passcode', { method: 'DELETE', body: JSON.stringify({ currentPasscode: '2468' }) });
   await api('/api/users/' + pending.id, { method: 'DELETE' });
   await api('/api/users/' + member.id, { method: 'DELETE' });
 });
-test('multi-account: join needs invite + owner approval; boards are isolated; 10-user cap', async () => {
+test('multi-account: join needs invite + owner approval; new boards need site-admin approval; isolation; 10-user cap', async () => {
+  await stopServer(); await startServer(); // reset login throttles
   // Logged out: board API is closed, but the login page itself loads.
   assert.strictEqual((await api('/api/state', {}, null)).status, 401);
   const home = await fetch(base + '/');
@@ -486,54 +522,82 @@ test('multi-account: join needs invite + owner approval; boards are isolated; 10
   assert.ok(/^[0-9A-F]{8}$/.test(people0.body.inviteCode));
   const invite = people0.body.inviteCode;
   // Wrong invite code rejected; right code -> pending, cannot log in yet.
-  assert.strictEqual((await post('/api/register', { username: 'friend', password: 'friend-pass-1', mode: 'join', inviteCode: 'DEADBEEF' }, null)).status, 404);
-  const reg = await post('/api/register', { username: 'friend', password: 'friend-pass-1', mode: 'join', inviteCode: invite.toLowerCase() }, null);
+  assert.strictEqual((await post('/api/register', { firstName: 'Fran', lastName: 'Friend', email: 'friend@example.com', mode: 'join', inviteCode: 'DEADBEEF' }, null)).status, 404);
+  const reg = await post('/api/register', { firstName: 'Fran', lastName: 'Friend', email: 'Friend@Example.com', mode: 'join', inviteCode: invite.toLowerCase() }, null);
   assert.strictEqual(reg.status, 201);
   assert.strictEqual(reg.body.pending, true);
-  const early = await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null);
-  assert.strictEqual(early.status, 403);
-  assert.match(early.body.error, /waiting for the board owner/);
-  // Duplicate username (any board) and short password rejected.
-  assert.strictEqual((await post('/api/register', { username: 'FRIEND', password: 'friend-pass-1', mode: 'create', accountName: 'Copycats' }, null)).status, 409);
-  assert.strictEqual((await post('/api/register', { username: 'shorty', password: 'short', mode: 'create', accountName: 'Short' }, null)).status, 400);
-  // Owner approves; friend logs in to the SAME board; friend is not owner.
+  const mailBefore = readMails(mailStubFile).length;
+  const early = await post('/api/login/email/request', { email: 'friend@example.com' }, null);
+  assert.strictEqual(early.status, 200); // generic, but no code for pending users
+  assert.strictEqual(readMails(mailStubFile).length, mailBefore);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'friend@example.com', passcode: '1234' }, null)).status, 401);
+  // Duplicate email registers generically (nothing created, nothing leaked);
+  // bad email / missing name rejected.
+  const dup = await post('/api/register', { firstName: 'Fran', lastName: 'Copy', email: 'FRIEND@example.com', mode: 'create', accountName: 'Copycats' }, null);
+  assert.strictEqual(dup.status, 201);
+  assert.strictEqual(dup.body.pending, true);
+  assert.strictEqual((await api('/api/board-requests')).body.requests.length, 0);
+  assert.strictEqual((await post('/api/register', { firstName: 'Shorty', lastName: '', email: 'shorty@example.com', mode: 'create', accountName: 'Short' }, null)).status, 400);
+  assert.strictEqual((await post('/api/register', { firstName: 'Shorty', lastName: 'S', email: 'not-an-email', mode: 'create', accountName: 'Short' }, null)).status, 400);
+  // Owner approves; welcome code emailed; friend logs in to the SAME board.
   const people = await api('/api/users');
-  const friend = people.body.users.find(u => u.username === 'friend');
+  const friend = people.body.users.find(u => u.email === 'friend@example.com');
+  assert.strictEqual(friend.name, 'Fran Friend');
   assert.strictEqual(friend.status, 'pending');
   assert.ok(!JSON.stringify(people.body).includes('passHash'));
   assert.strictEqual((await api('/api/me')).body.pendingCount, 1);
-  assert.strictEqual((await post('/api/login', { username: 'admin', password: 'nope-nope' }, null)).status, 401);
-  assert.strictEqual((await post('/api/users/' + friend.id + '/approve', {})).status, 200);
-  const login = await post('/api/login', { username: 'friend', password: 'friend-pass-1' }, null);
+  const approve = await post('/api/users/' + friend.id + '/approve', {});
+  assert.strictEqual(approve.status, 200);
+  assert.strictEqual(approve.body.emailed, true);
+  const login = await post('/api/login/email/verify', { email: 'friend@example.com', code: lastMailCode('friend@example.com') }, null);
   assert.strictEqual(login.status, 200);
   const friendCookie = cookieOf(login);
   assert.strictEqual((await api('/api/state', {}, friendCookie)).body.settings.familyName, 'The Test Family');
   assert.strictEqual((await api('/api/users', {}, friendCookie)).status, 403);
-  // A second account gets its OWN board: its events/members are separate,
-  // and its owner cannot see or remove the first board's people.
-  const reg2 = await post('/api/register', { username: 'neighbor', password: 'neighbor-pass-1', mode: 'create', accountName: 'The Neighbors' }, null);
+  assert.strictEqual((await api('/api/board-requests', {}, friendCookie)).status, 403); // site admin only
+  // A second board request waits for the site admin: no board, no login yet.
+  const reg2 = await post('/api/register', { firstName: 'Ned', lastName: 'Neighbor', email: 'neighbor@example.com', mode: 'create', accountName: 'The Neighbors' }, null);
   assert.strictEqual(reg2.status, 201);
-  const neighborCookie = cookieOf(reg2);
+  assert.strictEqual(reg2.body.pending, true);
+  assert.strictEqual(cookieOf(reg2), '');
+  const mailBefore2 = readMails(mailStubFile).length;
+  await post('/api/login/email/request', { email: 'neighbor@example.com' }, null);
+  assert.strictEqual(readMails(mailStubFile).length, mailBefore2); // pending-board: no code
+  const requests = await api('/api/board-requests');
+  assert.strictEqual(requests.body.requests.length, 1);
+  assert.strictEqual(requests.body.requests[0].name, 'Ned Neighbor');
+  assert.strictEqual(requests.body.requests[0].boardName, 'The Neighbors');
+  assert.strictEqual((await api('/api/me')).body.boardRequestCount, 1);
+  // Site admin approves: board created, welcome code emailed, own isolated board.
+  const approveBoard = await post('/api/board-requests/' + requests.body.requests[0].id + '/approve', {});
+  assert.strictEqual(approveBoard.status, 200);
+  assert.strictEqual(approveBoard.body.emailed, true);
+  const nLogin = await post('/api/login/email/verify', { email: 'neighbor@example.com', code: lastMailCode('neighbor@example.com') }, null);
+  assert.strictEqual(nLogin.status, 200);
+  assert.strictEqual(nLogin.body.user.needsPasscodeSetup, true);
+  const neighborCookie = cookieOf(nLogin);
   const nState = await api('/api/state', {}, neighborCookie);
   assert.strictEqual(nState.body.settings.familyName, 'The Neighbors');
+  assert.strictEqual(nState.body.demo, true);
   const ev = await post('/api/events', { title: 'Neighbor only event', date: '2027-01-05', allDay: true, memberIds: [] }, neighborCookie);
   assert.strictEqual(ev.status, 201);
   const aState = await api('/api/state');
   assert.ok(!aState.body.events.some(e => e.title === 'Neighbor only event'));
   assert.strictEqual((await api('/api/users/' + friend.id, { method: 'DELETE' }, neighborCookie)).status, 404);
   const nPeople = await api('/api/users', {}, neighborCookie);
-  assert.deepStrictEqual(nPeople.body.users.map(u => u.username), ['neighbor']);
+  assert.deepStrictEqual(nPeople.body.users.map(u => u.email), ['neighbor@example.com']);
+  assert.deepStrictEqual(nPeople.body.users.map(u => u.name), ['Ned Neighbor']);
   // Invite regeneration: old code stops working, new code works.
   const regen = await post('/api/account/invite/regenerate', {});
   assert.strictEqual(regen.status, 200);
   assert.notStrictEqual(regen.body.inviteCode, invite);
-  assert.strictEqual((await post('/api/register', { username: 'latecomer', password: 'late-pass-123', mode: 'join', inviteCode: invite }, null)).status, 404);
+  assert.strictEqual((await post('/api/register', { firstName: 'Late', lastName: 'Comer', email: 'late@example.com', mode: 'join', inviteCode: invite }, null)).status, 404);
   // Fill the board to 10 users total (owner + friend + 8 pending), then full.
   for (let i = 1; i <= 8; i++) {
-    const r = await post('/api/register', { username: 'joiner' + i, password: 'joiner-pass-1', mode: 'join', inviteCode: regen.body.inviteCode }, null);
+    const r = await post('/api/register', { firstName: 'Joiner', lastName: 'Num' + i, email: 'joiner' + i + '@example.com', mode: 'join', inviteCode: regen.body.inviteCode }, null);
     assert.strictEqual(r.status, 201, 'joiner' + i);
   }
-  const full = await post('/api/register', { username: 'onemore', password: 'onemore-pass-1', mode: 'join', inviteCode: regen.body.inviteCode }, null);
+  const full = await post('/api/register', { firstName: 'One', lastName: 'More', email: 'onemore@example.com', mode: 'join', inviteCode: regen.body.inviteCode }, null);
   assert.strictEqual(full.status, 409);
   assert.match(full.body.error, /full \(10 users\)/);
   // Forged cookie rejected; owner cannot remove self; removing friend revokes login.
@@ -562,9 +626,12 @@ test('v1.2.0 single-board data migrates into the first account untouched', async
   fs.writeFileSync(path.join(legacyDir, 'uploads', 'legacyphoto.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0x00]));
   const oldDir = dataDir; dataDir = legacyDir;
   await startServer();
-  const login = await post('/api/login', { username: 'derrick', password: 'legacy-pass-1' }, null);
+  const login = await post('/api/login/legacy', { username: 'derrick', password: 'legacy-pass-1' }, null);
   assert.strictEqual(login.status, 200);
   assert.strictEqual(login.body.user.role, 'owner');
+  assert.strictEqual(login.body.user.firstName, 'derrick'); // name from username
+  assert.strictEqual(login.body.user.isSiteAdmin, true); // oldest account owner
+  assert.strictEqual(login.body.user.needsMigration, true); // banner state
   const cookie = cookieOf(login);
   const st = await api('/api/state', {}, cookie);
   assert.strictEqual(st.body.settings.familyName, 'The Johnsons');
@@ -574,6 +641,14 @@ test('v1.2.0 single-board data migrates into the first account untouched', async
   const people = await api('/api/users', {}, cookie);
   assert.ok(/^[0-9A-F]{8}$/.test(people.body.inviteCode));
   assert.strictEqual(people.body.account.name, 'The Johnsons');
+  // Creating a passcode erases the legacy password: old login stops working,
+  // passcode login (by old username, no email yet) works, banner clears.
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '4321' }, cookie)).status, 200);
+  const storedLegacy = JSON.parse(fs.readFileSync(path.join(legacyDir, 'users.json'), 'utf8'));
+  assert.ok(!storedLegacy.users[0].passHash, 'legacy password hash erased');
+  assert.strictEqual((await post('/api/login/legacy', { username: 'derrick', password: 'legacy-pass-1' }, null)).status, 401);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'derrick', passcode: '4321' }, null)).status, 200);
+  assert.strictEqual((await api('/api/me', {}, cookie)).body.user.needsMigration, false);
   fs.rmSync(oldDir, { recursive: true, force: true });
 });
 
@@ -581,45 +656,51 @@ test('email passcode login: confirm email, emailed code logs in, codes are singl
   await stopServer();
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-email-'));
   const mailFile = path.join(dataDir, 'mail.log');
-  const mails = () => fs.existsSync(mailFile)
-    ? fs.readFileSync(mailFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
-  const lastCodeFor = to => {
-    const m = mails().filter(x => x.to === to).pop();
-    assert.ok(m, 'mail sent to ' + to);
-    const code = (m.text.match(/\b(\d{6})\b/) || [])[1];
-    assert.ok(code, 'code in mail');
-    return code;
-  };
-  // Mail not configured: clear message, email saves as unconfirmed.
+  const mails = () => readMails(mailFile);
+  const lastCodeFor = to => lastMailCode(to, mailFile);
+  // Mail not configured: bootstrap owner is signed in directly (fresh install
+  // only) so they can set a passcode and add mail settings; email-code login
+  // reports it is not set up.
+  mailStubFile = '';
   await startServer();
   const noMail = await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
   assert.strictEqual(noMail.status, 503);
   assert.match(noMail.body.error, /not set up/);
-  const reg = await post('/api/register', { username: 'mailowner', password: 'mail-pass-123', mode: 'create', accountName: 'Mail Family' }, null);
+  const reg = await post('/api/register', { firstName: 'Derrick', lastName: 'Example', email: 'derrick@example.com', mode: 'create', accountName: 'Mail Family' }, null);
   assert.strictEqual(reg.status, 201);
+  assert.strictEqual(reg.body.owner, true);
+  assert.strictEqual(reg.body.emailed, false);
   const owner = cookieOf(reg);
+  assert.ok(owner.startsWith('fb_session='), 'bootstrap direct sign-in without mail');
   assert.strictEqual((await api('/api/me', {}, owner)).body.mailConfigured, false);
-  const saved = await post('/api/me/email', { email: 'Derrick@Example.com', password: 'mail-pass-123' }, owner);
+  assert.strictEqual((await api('/api/me', {}, owner)).body.user.needsPasscodeSetup, true);
+  // Changing the confirmed email needs confirmation (passcode first).
+  assert.strictEqual((await post('/api/me/email', { email: 'derrick2@example.com' }, owner)).status, 401);
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '1234' }, owner)).status, 200);
+  const saved = await post('/api/me/email', { email: 'Derrick2@Example.com', currentPasscode: '1234' }, owner);
   assert.strictEqual(saved.status, 200);
-  assert.strictEqual(saved.body.pendingEmail, 'derrick@example.com'); // lowercased
+  assert.strictEqual(saved.body.pendingEmail, 'derrick2@example.com'); // lowercased
   assert.strictEqual(saved.body.mailConfigured, false);
-  assert.strictEqual((await post('/api/me/email', { email: 'x@example.com', password: 'wrong-pass' }, owner)).status, 401);
-  assert.strictEqual((await post('/api/me/email', { email: 'not-an-email', password: 'mail-pass-123' }, owner)).status, 400);
+  assert.strictEqual((await post('/api/me/email', { email: 'not-an-email', currentPasscode: '1234' }, owner)).status, 400);
   // Restart with mail stub: resend confirmation, wrong code fails, right confirms.
   await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile });
   assert.strictEqual((await api('/api/me', {}, owner)).body.mailConfigured, true);
   assert.strictEqual((await post('/api/me/email/resend', {}, owner)).status, 200);
-  const confirmCode = lastCodeFor('derrick@example.com');
+  const confirmCode = lastCodeFor('derrick2@example.com');
   const usersRaw = fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8');
   assert.ok(!usersRaw.includes('"' + confirmCode + '"'), 'code not stored plaintext');
   assert.strictEqual((await post('/api/me/email/confirm', { code: '000000' === confirmCode ? '111111' : '000000' }, owner)).status, 401);
   const confirmed = await post('/api/me/email/confirm', { code: confirmCode }, owner);
   assert.strictEqual(confirmed.status, 200);
-  assert.strictEqual(confirmed.body.email, 'derrick@example.com');
-  // Duplicate email (any case) rejected for another user.
-  const reg2 = await post('/api/register', { username: 'otheruser', password: 'other-pass-123', mode: 'create', accountName: 'Other Family' }, null);
-  const other = cookieOf(reg2);
-  assert.strictEqual((await post('/api/me/email', { email: 'DERRICK@example.COM', password: 'other-pass-123' }, other)).status, 409);
+  assert.strictEqual(confirmed.body.email, 'derrick2@example.com');
+  // Duplicate email (any case) rejected for another user (approved board owner).
+  const reg2 = await post('/api/register', { firstName: 'Other', lastName: 'User', email: 'other@example.com', mode: 'create', accountName: 'Other Family' }, null);
+  assert.strictEqual(reg2.body.pending, true);
+  const reqs = await api('/api/board-requests', {}, owner);
+  assert.strictEqual((await post('/api/board-requests/' + reqs.body.requests[0].id + '/approve', {}, owner)).body.emailed, true);
+  const otherLogin = await post('/api/login/email/verify', { email: 'other@example.com', code: lastCodeFor('other@example.com') }, null);
+  const other = cookieOf(otherLogin);
+  assert.strictEqual((await post('/api/me/email', { email: 'DERRICK2@example.COM' }, other)).status, 409);
   // Unknown email: same generic response, no mail sent.
   const beforeUnknown = mails().length;
   const unknown = await post('/api/login/email/request', { email: 'nobody@example.com' }, null);
@@ -627,53 +708,146 @@ test('email passcode login: confirm email, emailed code logs in, codes are singl
   assert.match(unknown.body.message, /If that email is registered/);
   assert.strictEqual(mails().length, beforeUnknown);
   // Known email, mixed case: code arrives, logs in, reuse fails.
-  const req1 = await post('/api/login/email/request', { email: 'Derrick@EXAMPLE.com' }, null);
+  const req1 = await post('/api/login/email/request', { email: 'Derrick2@EXAMPLE.com' }, null);
   assert.strictEqual(req1.status, 200);
   assert.strictEqual(req1.body.message, unknown.body.message);
-  const loginCode = lastCodeFor('derrick@example.com');
-  const login = await post('/api/login/email/verify', { email: 'derrick@example.com', code: loginCode }, null);
+  const loginCode = lastCodeFor('derrick2@example.com');
+  const login = await post('/api/login/email/verify', { email: 'derrick2@example.com', code: loginCode }, null);
   assert.strictEqual(login.status, 200);
-  assert.strictEqual(login.body.user.username, 'mailowner');
+  assert.strictEqual(login.body.user.name, 'Derrick Example');
   assert.strictEqual((await api('/api/state', {}, cookieOf(login))).status, 200);
-  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: loginCode }, null)).status, 401); // single-use
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick2@example.com', code: loginCode }, null)).status, 401); // single-use
   // Newer code invalidates older.
   await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile }); // reset request throttle
-  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
-  const oldCode = lastCodeFor('derrick@example.com');
-  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
-  const newCode = lastCodeFor('derrick@example.com');
+  await post('/api/login/email/request', { email: 'derrick2@example.com' }, null);
+  const oldCode = lastCodeFor('derrick2@example.com');
+  await post('/api/login/email/request', { email: 'derrick2@example.com' }, null);
+  const newCode = lastCodeFor('derrick2@example.com');
   if (oldCode !== newCode)
-    assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: oldCode }, null)).status, 401);
-  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: newCode }, null)).status, 200);
+    assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick2@example.com', code: oldCode }, null)).status, 401);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick2@example.com', code: newCode }, null)).status, 200);
   // Five wrong attempts kill the code, even for the right code after.
   await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile });
-  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
-  const capped = lastCodeFor('derrick@example.com');
+  await post('/api/login/email/request', { email: 'derrick2@example.com' }, null);
+  const capped = lastCodeFor('derrick2@example.com');
   const wrong = capped === '000000' ? '111111' : '000000';
   for (let i = 0; i < 5; i++)
-    assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: wrong }, null)).status, 401);
-  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: capped }, null)).status, 401);
+    assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick2@example.com', code: wrong }, null)).status, 401);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick2@example.com', code: capped }, null)).status, 401);
   // Request throttle: 3 requests ok, 4th paused.
   await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile });
   for (let i = 0; i < 3; i++)
-    assert.strictEqual((await post('/api/login/email/request', { email: 'derrick@example.com' }, null)).status, 200);
-  assert.strictEqual((await post('/api/login/email/request', { email: 'derrick@example.com' }, null)).status, 429);
+    assert.strictEqual((await post('/api/login/email/request', { email: 'derrick2@example.com' }, null)).status, 200);
+  assert.strictEqual((await post('/api/login/email/request', { email: 'derrick2@example.com' }, null)).status, 429);
   // Expired code fails (short TTL via test env; real epoch-ms comparison).
   await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile, FB_EMAIL_CODE_TTL_MS: '50' });
-  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
-  const expired = lastCodeFor('derrick@example.com');
+  await post('/api/login/email/request', { email: 'derrick2@example.com' }, null);
+  const expired = lastCodeFor('derrick2@example.com');
   await new Promise(r => setTimeout(r, 90));
-  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: expired }, null)).status, 401);
-  // Pending (unapproved) user with a confirmed email gets no usable code.
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick2@example.com', code: expired }, null)).status, 401);
+  // Pending (unapproved) user gets no usable code.
   await stopServer();
   const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8'));
-  stored.users.find(u => u.username === 'mailowner').status = 'pending';
+  stored.users.find(u => u.email === 'derrick2@example.com').status = 'pending';
   fs.writeFileSync(path.join(dataDir, 'users.json'), JSON.stringify(stored));
   await startServer({ FB_TEST_MAIL_FILE: mailFile });
   const beforePending = mails().length;
-  const pend = await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
+  const pend = await post('/api/login/email/request', { email: 'derrick2@example.com' }, null);
   assert.strictEqual(pend.status, 200);
   assert.match(pend.body.message, /If that email is registered/);
   assert.strictEqual(mails().length, beforePending);
-  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: expired }, null)).status, 401);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick2@example.com', code: expired }, null)).status, 401);
+});
+
+test('v1.5.0: board-request approval, welcome code, passcode setup, reject + re-register, legacy email migration', async () => {
+  await stopServer();
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-v150-'));
+  const mailFile = path.join(dataDir, 'mail.log');
+  mailStubFile = mailFile;
+  await startServer();
+  // Bootstrap site admin via emailed code, then passcode setup + passcode login.
+  const boot = await post('/api/register', { firstName: 'Site', lastName: 'Admin', email: 'admin@v150.example', mode: 'create', accountName: 'Admin Family' }, null);
+  assert.strictEqual(boot.body.emailed, true);
+  const adminLogin = await post('/api/login/email/verify', { email: 'admin@v150.example', code: lastMailCode('admin@v150.example', mailFile) }, null);
+  const admin = cookieOf(adminLogin);
+  assert.strictEqual(adminLogin.body.user.needsPasscodeSetup, true);
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '1111' }, admin)).status, 200);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'admin@v150.example', passcode: '1111' }, null)).status, 200);
+  // Jane requests a board: pending, no login code, duplicate is generic + single request.
+  const jane = await post('/api/register', { firstName: 'Jane', lastName: 'Doe', email: 'jane@v150.example', mode: 'create', accountName: 'The Does' }, null);
+  assert.strictEqual(jane.body.pending, true);
+  assert.strictEqual(cookieOf(jane), '');
+  const dupJane = await post('/api/register', { firstName: 'Jane', lastName: 'Doe', email: 'JANE@v150.example', mode: 'create', accountName: 'The Does' }, null);
+  assert.strictEqual(dupJane.status, 201);
+  let reqs = await api('/api/board-requests', {}, admin);
+  assert.strictEqual(reqs.body.requests.length, 1);
+  const mailCount = readMails(mailFile).length;
+  await post('/api/login/email/request', { email: 'jane@v150.example' }, null);
+  assert.strictEqual(readMails(mailFile).length, mailCount, 'no code while pending-board');
+  // Approve: board created + welcome code; first login prompts passcode setup;
+  // following logins work by passcode and by emailed code.
+  const approved = await post('/api/board-requests/' + reqs.body.requests[0].id + '/approve', {}, admin);
+  assert.strictEqual(approved.body.emailed, true);
+  assert.match(approved.body.message, /login code emailed to jane@v150\.example/);
+  const janeLogin = await post('/api/login/email/verify', { email: 'jane@v150.example', code: lastMailCode('jane@v150.example', mailFile) }, null);
+  assert.strictEqual(janeLogin.status, 200);
+  assert.strictEqual(janeLogin.body.user.needsPasscodeSetup, true);
+  assert.strictEqual(janeLogin.body.user.isSiteAdmin, false);
+  const janeCookie = cookieOf(janeLogin);
+  assert.strictEqual((await api('/api/state', {}, janeCookie)).body.settings.familyName, 'The Does');
+  assert.strictEqual((await api('/api/board-requests', {}, janeCookie)).status, 403);
+  assert.strictEqual((await post('/api/me/passcode', { passcode: '2468' }, janeCookie)).status, 200);
+  assert.strictEqual((await api('/api/me', {}, janeCookie)).body.user.needsPasscodeSetup, false);
+  assert.strictEqual((await post('/api/login/passcode', { email: 'jane@v150.example', passcode: '2468' }, null)).status, 200);
+  await post('/api/login/email/request', { email: 'jane@v150.example' }, null);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'jane@v150.example', code: lastMailCode('jane@v150.example', mailFile) }, null)).status, 200);
+  // Site admin can resend a board owner's login code.
+  const owners = (await api('/api/board-requests', {}, admin)).body.owners;
+  const janeOwner = owners.find(o => o.email === 'jane@v150.example');
+  assert.ok(janeOwner);
+  assert.strictEqual((await post('/api/board-requests/owners/' + janeOwner.id + '/resend-code', {}, admin)).status, 200);
+  // Reject flow: Bob is rejected, can register again, then is approved.
+  await post('/api/register', { firstName: 'Bob', lastName: 'Brown', email: 'bob@v150.example', mode: 'create', accountName: 'The Browns' }, null);
+  reqs = await api('/api/board-requests', {}, admin);
+  assert.strictEqual(reqs.body.requests.length, 1);
+  assert.strictEqual((await api('/api/board-requests/' + reqs.body.requests[0].id, { method: 'DELETE' }, admin)).status, 200);
+  const bobAgain = await post('/api/register', { firstName: 'Bob', lastName: 'Brown', email: 'bob@v150.example', mode: 'create', accountName: 'The Browns' }, null);
+  assert.strictEqual(bobAgain.status, 201);
+  reqs = await api('/api/board-requests', {}, admin);
+  assert.strictEqual(reqs.body.requests.length, 1);
+  assert.strictEqual((await post('/api/board-requests/' + reqs.body.requests[0].id + '/approve', {}, admin)).body.emailed, true);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'bob@v150.example', code: lastMailCode('bob@v150.example', mailFile) }, null)).status, 200);
+  // Approval without mail configured: board still created, admin told plainly.
+  await post('/api/register', { firstName: 'No', lastName: 'Mail', email: 'nomail@v150.example', mode: 'create', accountName: 'No Mail Family' }, null);
+  await stopServer(); mailStubFile = ''; await startServer();
+  reqs = await api('/api/board-requests', {}, admin);
+  const noMailApprove = await post('/api/board-requests/' + reqs.body.requests[0].id + '/approve', {}, admin);
+  assert.strictEqual(noMailApprove.status, 200);
+  assert.strictEqual(noMailApprove.body.emailed, false);
+  assert.match(noMailApprove.body.message, /email sending is not set up/);
+  await stopServer(); mailStubFile = mailFile; await startServer();
+  // Legacy password-only member: banner state, legacy login, add + confirm
+  // email erases the password, email-code login takes over.
+  await stopServer();
+  const crypto = require('node:crypto');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8'));
+  const adminAccount = stored.accounts[0];
+  stored.users.push({ id: 'bbbb2222cccc3333', username: 'oldtimer', passHash: salt + ':' + crypto.scryptSync('old-pass-123', salt, 64).toString('hex'),
+    accountId: adminAccount.id, role: 'member', status: 'approved', createdAt: '2027-01-01T00:00:00Z' });
+  fs.writeFileSync(path.join(dataDir, 'users.json'), JSON.stringify(stored));
+  await startServer();
+  const legacyLogin = await post('/api/login/legacy', { username: 'oldtimer', password: 'old-pass-123' }, null);
+  assert.strictEqual(legacyLogin.status, 200);
+  assert.strictEqual(legacyLogin.body.user.needsMigration, true);
+  assert.strictEqual(legacyLogin.body.user.firstName, 'oldtimer');
+  const legacyCookie = cookieOf(legacyLogin);
+  assert.strictEqual((await post('/api/me/email', { email: 'oldtimer@v150.example' }, legacyCookie)).status, 200);
+  assert.strictEqual((await post('/api/me/email/confirm', { code: lastMailCode('oldtimer@v150.example', mailFile) }, legacyCookie)).status, 200);
+  const after = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8'));
+  assert.ok(!after.users.find(u => u.username === 'oldtimer').passHash, 'password erased after email confirm');
+  assert.strictEqual((await api('/api/me', {}, legacyCookie)).body.user.needsMigration, false);
+  assert.strictEqual((await post('/api/login/legacy', { username: 'oldtimer', password: 'old-pass-123' }, null)).status, 401);
+  await post('/api/login/email/request', { email: 'oldtimer@v150.example' }, null);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'oldtimer@v150.example', code: lastMailCode('oldtimer@v150.example', mailFile) }, null)).status, 200);
 });

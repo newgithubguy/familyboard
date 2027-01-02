@@ -2,14 +2,15 @@
 # Build the image first (README step 1), or point `build:` at the extracted folder.
 services:
   familyboard:
-    image: familyboard:1.4.1
+    image: familyboard:1.5.0
     container_name: familyboard
     restart: unless-stopped
     ports:
       - "8090:3000"          # host 8090 -> container 3000
     environment:
       TZ: America/New_York
-      # Email-code login (optional): uncomment and fill in to enable.
+      # Email sending (REQUIRED for new registrations to receive login codes):
+      # uncomment and fill in your Resend key + verified-domain sender.
       # RESEND_API_KEY: re_your_resend_api_key_here
       # EMAIL_FROM: FamilyBoard <board@your-verified-domain.example>
     volumes:

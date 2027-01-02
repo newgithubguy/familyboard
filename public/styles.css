@@ -288,3 +288,13 @@ html[data-theme="sunny"] .login-eyebrow,html[data-theme="sunnysky"] .login-eyebr
 .photo-card .bar{gap:.3rem}
 .photo-card .bar span{font-size:.92rem}
 .photo-card .bar .icon-btn{min-width:40px;min-height:40px;padding:.2rem}
+
+/* v1.5.0: passwordless login */
+.linklike { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+.legacy-login { text-align: center; margin: .6rem 0 0; font-size: .9rem; opacity: .85; }
+.migration-banner { margin: .6rem 1rem 0; padding: .8rem 1rem; border-radius: 12px; background: #fff3cd; color: #4a3800; border: 1px solid #e3c878; font-size: 1rem; }
+.setup-overlay { position: fixed; inset: 0; z-index: 95; background: rgba(20, 14, 8, .72); display: flex; align-items: center; justify-content: center; padding: 1rem; }
+.setup-overlay.hidden { display: none; }
+.setup-card { background: #fff8ec; color: #2b2118; border-radius: 16px; padding: 1.4rem; max-width: 440px; width: 100%; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+.setup-card label { display: block; margin: .8rem 0; font-weight: 600; }
+.setup-card input { width: 100%; box-sizing: border-box; margin-top: .3rem; padding: .7rem; font-size: 16px; border-radius: 10px; border: 1px solid #c9b48a; }

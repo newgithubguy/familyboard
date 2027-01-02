@@ -1,4 +1,4 @@
-# FamilyBoard v1.4.1 — your own Skylight-style family calendar
+# FamilyBoard v1.5.0 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -8,23 +8,51 @@ volume on your own machine.
 
 ▶ **Watch the demo video:** https://youtu.be/_eegzHyrQkY
 
-**First boot:** open the board and **create your board** (username, password,
-board name). You are its **owner**. It seeds clearly-labeled **demo data**
+**First boot:** open the board and **register** with your first name, last
+name and email, and name your board — no password to create. The first
+registration on a fresh install is approved automatically: you are the
+board **owner** and the **site admin** who approves new boards. With email
+sending set up (below), your first login code is emailed to you; without
+it, you are signed in directly once so you can create your passcode and add
+the mail settings. It seeds clearly-labeled **demo data**
 (Mom, Dad, Mia, Leo, weather set to Frederick, MD as part of the demo) so
 you can see how everything works; clear it in **Settings → "Clear demo data
 & start with my family"** when ready.
 
-**Multi-account:** anyone can register and create their **own board** (their
-own calendar, chores, lists, meals and photos — accounts never see each
-other's data). Each board holds up to **10 users**. To add people to your
-board, share the link plus your **invite code** (Settings → People &
-approvals); they register under **Join a board**, and they cannot log in
-until you approve them. As owner you approve, reject and remove people, and
-can generate a new invite code anytime (the old one stops working).
+**Multi-account:** anyone can register (first name, last name, email) and
+request their **own board** (their own calendar, chores, lists, meals and
+photos — accounts never see each other's data). New boards wait for the
+**site admin's** approval (Settings → Board requests); on approval the
+board is created and a one-time login code is emailed to its owner, who
+then creates their own passcode. Each board holds up to **10 users**. To
+add people to your board, share the link plus your **invite code**
+(Settings → People & approvals); they register under **Join a board**, and
+they cannot log in until you approve them — approval emails them their
+first login code too. Following logins are an **emailed code** or their
+**passcode**. As owner you approve, reject and remove people, resend login
+codes, and can generate a new invite code anytime (the old one stops
+working).
 
 ## What's new
 
-- **v1.4.1** — **email passcode login**: add and confirm your email in
+- **v1.5.0** — **no more passwords.** Registration is **first name, last
+  name, email** (plus board name, or an invite code to join). **New boards
+  need site-admin approval**: the owner of the first/oldest account is the
+  site admin and approves or rejects board requests in **Settings → Board
+  requests** (badge counts who's waiting). Approving creates the board and
+  **emails a one-time login code**; first login prompts you to create your
+  own 4–6 digit passcode, and following logins are **email code or
+  passcode**. Joining a board works the same way with owner approval.
+  **Email sending (Resend, below) is now required** for new registrations
+  to receive their code — set it up before approving anyone. Existing
+  users are not locked out: anyone with a confirmed email or a passcode
+  just uses those (their old password is erased); password-only users get
+  a hidden "Existing user? Sign in with your old password" link plus a
+  banner prompting them to add an email and create a passcode, after which
+  the old password stops working. Names show in people lists and
+  approvals, and are editable in **Settings → My login**.
+
+- **v1.5.0** — **email passcode login**: add and confirm your email in
   **Settings → My login**, then log in from the login screen's **Email code**
   tab — we email you a 6-digit code that works for 10 minutes, once. Needs
   the mail settings below (`RESEND_API_KEY` + `EMAIL_FROM`); until those are
@@ -81,7 +109,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 
    ```bash
    cd ~/familyboard          # <-- the folder containing Dockerfile
-   docker build -t familyboard:1.4.1 .
+   docker build -t familyboard:1.5.0 .
    ```
 
 2. In Dockhand, create a new stack named `familyboard` and paste in the
@@ -95,7 +123,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 3. Deploy the stack, then open **http://192.168.1.154:8090** (or
    `http://prox-dock:8090`) from your tablet/phone/computer.
 
-**Pass check:** the login screen asks you to create your board;
+**Pass check:** the login screen asks you to register with your name and email;
 after that you see "The Demo Family" with a big clock, today's demo
 events on the calendar, and the container shows **healthy** in Dockhand.
 Tap **Chores**, check off "Feed the dog", and confirm Leo's star count goes
@@ -113,10 +141,10 @@ idle (minutes are set in Settings).
 
 ```bash
 cd ~/familyboard            # <-- folder containing Dockerfile
-docker build -t familyboard:1.4.1 .
+docker build -t familyboard:1.5.0 .
 docker run -d --name familyboard --restart unless-stopped \
   -p 8090:3000 -e TZ=America/New_York \
-  -v familyboard_data:/data familyboard:1.4.1
+  -v familyboard_data:/data familyboard:1.5.0
 ```
 
 Then open http://localhost:8090 (or the host's LAN address + `:8090`).
@@ -125,48 +153,64 @@ Or, from the same folder: `docker compose up -d`.
 ## Accounts, registration & approval
 
 The board always requires a login (30-day signed cookie per device, so the
-wall tablet stays logged in). Usernames are unique across the whole app.
+wall tablet stays logged in). There are **no passwords** for new users —
+your **email address is your login identity** (unique across the app,
+case-insensitive).
 
-- **Create my board** (Register tab): pick a username, password (8+
-  characters) and board name. You are the owner; your board starts with
-  labeled demo data you can clear in Settings.
-- **Join a board**: enter the owner's invite code. You are registered as
-  *pending* and **cannot log in** until the owner approves you in
-  **Settings → People & approvals** (red badge on Settings counts who's
-  waiting).
+- **Create my board** (Register tab): first name, last name, email, board
+  name. Your request waits for the **site admin** (owner of the
+  first/oldest account) in **Settings → Board requests**. You cannot log
+  in while waiting. On approval your board is created (labeled demo data
+  you can clear), you are its owner, and a **one-time login code is
+  emailed to you**. The very first registration on a fresh install is
+  auto-approved as site admin + owner.
+- **Join a board**: first name, last name, email, plus the owner's invite
+  code. You are *pending* and **cannot log in** until the owner approves
+  you in **Settings → People & approvals**; approval emails your first
+  login code.
+- **First login** (with the emailed code) prompts you to **create your
+  passcode** (4–6 digits). **Following logins:** **Email code** tab (enter
+  email, tap **Email me a code**, use the 6-digit code — valid 10 minutes,
+  single-use, stored only as a hash; a new request kills the old code, 5
+  wrong tries kill it, requests are throttled) or **Passcode** tab (email +
+  your passcode; 5 failures pause passcode login for 15 minutes).
 - **Owner controls:** approve/reject waiting people, remove approved people
-  (login revoked immediately), regenerate the invite code (old code stops
-  working). Each board is capped at **10 users** total, owner included;
-  joining a full board is refused with a clear message.
+  (login revoked immediately), resend someone's login code, remove a
+  member's passcode (never see it), regenerate the invite code. Each board
+  is capped at **10 users** total, owner included; joining a full board is
+  refused with a clear message. The site admin also approves/rejects board
+  requests and can resend any board owner's login code. Rejected board
+  requests can register again later.
+- **My login** (Settings): edit your first/last name and color scheme,
+  create/change/remove your passcode, and add/change/remove your email.
+  Changing or removing a confirmed email or an existing passcode is
+  confirmed with your current passcode or a code emailed to your current
+  address. You cannot remove your only way to log in.
 - Accounts are fully isolated: separate members, events, chores, lists,
-  meals, settings and photos per board.
-- Passwords are stored only as scrypt hashes in `users.json` inside the
-  data volume; each board's data is `accounts/<id>.json` with photos in
-  `uploads/<id>/`. Board JSON backups/exports never contain password hashes.
-  Repeated failed logins from one address pause for a few minutes.
-- **Passcode login (optional):** each user can set a 4–6 digit passcode in
-  **Settings → My login** (confirmed with their password) and then log in
-  with username + passcode on the login screen's **Passcode** tab. Passcodes
-  are stored only as scrypt hashes, can be changed/removed by the user, and
-  the board owner can remove a member's passcode (never see it). Passcode
-  guessing is throttled harder than passwords: 5 failures pause passcode
-  login for 15 minutes.
-- **Email passcode login (optional):** each user can add an email address in
-  **Settings → My login** (confirmed with their password, then with a code
-  emailed to that address — the email only works for login after confirming).
-  On the login screen's **Email code** tab, enter the email, tap **Email me
-  a code**, and log in with the 6-digit code (valid 10 minutes, single-use,
-  stored only as a hash; requesting a new code kills the old one, 5 wrong
-  tries kill the code, code requests are throttled). Emails are unique
-  across the app. Only approved users with a confirmed email receive a
-  usable code, and the response never reveals whether an email is
-  registered. Changing/removing the email needs the password again.
+  meals, settings and photos per board. Passcodes are stored only as
+  scrypt hashes in `users.json` inside the data volume; each board's data
+  is `accounts/<id>.json` with photos in `uploads/<id>/`. Board JSON
+  backups/exports never contain login secrets. Responses never reveal
+  whether an email is registered.
+- **Upgrading from v1.4.x or earlier — nobody is locked out.** Existing
+  users keep their boards and data; first name starts as the old username
+  (editable). Anyone with a confirmed email or a passcode logs in with
+  those and their old password hash is erased. Password-only users use the
+  small **"Existing user? Sign in with your old password"** link on the
+  login screen, then follow the banner to add/confirm an email and create
+  a passcode in **Settings → My login** — once either is done, the old
+  password stops working. **Before upgrading, make sure your own email is
+  added and confirmed (or a passcode set), and the Resend settings below
+  are in the stack**, so approvals can email codes right away.
 
-### Turn on email sending (owner, one time)
+### Turn on email sending (required for new registrations)
 
-Email is sent through [Resend](https://resend.com). In your Dockhand stack,
-add these two environment variables to the `familyboard` service (the
-compose file has them as commented placeholders), then redeploy:
+Email is sent through [Resend](https://resend.com). **This is now required**:
+without it, approved users cannot receive their login code (the app says so
+plainly when approving, and codes can be resent once mail is on). In your
+Dockhand stack, add these two environment variables to the `familyboard`
+service (the compose file has them as commented placeholders), then
+redeploy:
 
 ```yaml
     environment:
@@ -180,16 +224,10 @@ compose file has them as commented placeholders), then redeploy:
 - `EMAIL_FROM` — the sending address. Its domain must be verified in Resend
   (the same verified domain you use for other apps works); the part before
   `<...>` is the display name.
-- Until both are set, Settings and the login screen say email login is not
-  set up yet; users can still save an email address, and confirm it later
-  with **Resend code** once mail is on.
 - **Color scheme per user:** **Settings → My login → My color scheme** is
   yours alone and follows your login on any device (including the Weather
   scheme). "Use board default" falls back to the board default scheme,
   which only the owner sets (**Settings → Board**).
-- Upgrading from v1.2.0: your existing board and users become the first
-  account automatically, owned by the old admin. Back up the volume first
-  anyway (below).
 
 ## Backup and restore
 
@@ -302,5 +340,5 @@ Zero dependencies — Node 18+ built-ins only, vanilla JS frontend.
 `node server.js` runs it (env: `PORT`, `DATA_DIR`, `TZ`,
 `SESSION_SECRET`). Data is one JSON file in `DATA_DIR` written atomically,
 plus `uploads/` for photos. `npm test` runs the test suite
-(recurrence, ICS round-trip, CRUD, chore day-scoping, password on/off,
+(recurrence, ICS round-trip, CRUD, chore day-scoping, passwordless registration/approval/login,
 persistence across restart, demo clear).
