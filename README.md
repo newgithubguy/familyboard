@@ -1,4 +1,4 @@
-# FamilyBoard v1.5.3 — your own Skylight-style family calendar
+# FamilyBoard v1.5.4 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -6,7 +6,7 @@ shared lists, a meal planner, a photo-frame screensaver, and optional weather.
 It is *Skylight-style* — it is not made by or affiliated with Skylight. Your data lives in a Docker
 volume on your own machine.
 
-▶ **Watch the demo video:** https://youtu.be/_eegzHyrQkY
+▶ **Watch the demo video:** https://youtu.be/VMEmXdzzECg
 
 **First boot:** open the board and **register** with your first name, last
 name and email, and name your board — no password to create. The first
@@ -34,6 +34,9 @@ codes, and can generate a new invite code anytime (the old one stops
 working).
 
 ## What's new
+
+- **v1.5.4** — the demo video button now links to the updated demo
+  video (https://youtu.be/VMEmXdzzECg). No behavior changes.
 
 - **v1.5.3** — refreshed the pre-login home page: current board preview
   screenshot (chores on the calendar, 💰 Manage your finances link) and
@@ -94,7 +97,7 @@ working).
 - **v1.3.3** — wording cleanup on the pre-login page and docs.
 
 - **v1.3.2** — the pre-login page now links to the **demo video**
-  (https://youtu.be/_eegzHyrQkY) with a "Watch the demo video" button
+  (https://youtu.be/VMEmXdzzECg) with a "Watch the demo video" button
   above the board screenshot.
 
 - **v1.3.1** — **photo limits to save disk space**: each board holds at most
