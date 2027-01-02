@@ -154,15 +154,34 @@ function renderPendingBadge() {
 }
 
 // ---------- calendar ----------
-function eventColor(ev) { const m = ev.memberIds.map(memberById).find(Boolean); return m ? m.color : '#999'; }
+function eventColor(ev) { const m = (ev.memberIds || []).map(memberById).find(Boolean); return m ? m.color : '#999'; }
 function visibleEvents(from, to) {
-  const evs = memberFilter ? state.events.filter(e => e.memberIds.includes(memberFilter)) : state.events;
-  return L.expandEvents(evs, from, to);
+  return L.expandEvents(state.events.filter(e => L.eventVisibleTo(e, memberFilter)), from, to);
+}
+function visibleChores(from, to) {
+  const out = [];
+  for (let d = from; d <= to; d = L.addDays(d, 1))
+    out.push(...L.choresOnDate(state.chores, d, memberFilter, state.choreDone));
+  return out;
+}
+// Events + chores for a range, grouped by date (events first, then chores).
+function calendarByDay(from, to) {
+  const byDay = {};
+  visibleEvents(from, to).forEach(e => (byDay[e.occDate] = byDay[e.occDate] || []).push({ kind: 'event', item: e }));
+  visibleChores(from, to).forEach(c => (byDay[c.occDate] = byDay[c.occDate] || []).push({ kind: 'chore', item: c }));
+  return byDay;
 }
 function evtChip(ev) {
   const time = ev.allDay ? '' : `<span class="t">${esc(fmtTime(ev.start))}</span>`;
-  return `<button class="evt" data-event="${ev.id}" style="--c:${esc(eventColor(ev))}" title="${esc(ev.title)}">${time}${esc(ev.title)}</button>`;
+  const who = (ev.memberIds || []).map(id => memberById(id)?.name).filter(Boolean).join(', ') || 'Everyone (not assigned)';
+  return `<button class="evt" data-event="${ev.id}" style="--c:${esc(eventColor(ev))}" title="${esc(ev.title)} — ${esc(who)}">${time}${esc(ev.title)}</button>`;
 }
+function choreChip(c) {
+  const m = c.memberId ? memberById(c.memberId) : null;
+  const who = m ? m.name : 'Anyone';
+  return `<button class="evt chore-chip ${c.done ? 'done' : ''}" data-chore="${c.id}" data-chore-date="${c.occDate}" style="--c:${esc(m ? m.color : '#999')}" title="Chore: ${esc(c.title)} — ${esc(who)}${c.done ? ' (done)' : ''}">${c.done ? '✓' : '⭐'} ${esc(c.title)}</button>`;
+}
+const calChip = x => x.kind === 'chore' ? choreChip(x.item) : evtChip(x.item);
 function renderCalendar() {
   document.querySelectorAll('[data-cal]').forEach(b => b.classList.toggle('active', b.dataset.cal === calMode));
   const mf = $('#member-filter');
@@ -171,46 +190,70 @@ function renderCalendar() {
   mf.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => { memberFilter = b.dataset.filter || null; renderCalendar(); });
 
   const body = $('#calendar-body'); const todayS = L.toISODate(new Date());
+  let rangeFrom, rangeTo;
   if (calMode === 'month') {
     const p = L.parseDate(cursor);
     $('#cal-title').textContent = L.fromISODate(cursor).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-    const first = L.fmtDate(p.y, p.m, 1);
-    const gridStart = weekStartOf(first);
-    const occ = visibleEvents(gridStart, L.addDays(gridStart, 41));
-    const byDay = {}; occ.forEach(e => (byDay[e.occDate] = byDay[e.occDate] || []).push(e));
+    const gridStart = weekStartOf(L.fmtDate(p.y, p.m, 1));
+    rangeFrom = gridStart; rangeTo = L.addDays(gridStart, 41);
+    const byDay = calendarByDay(rangeFrom, rangeTo);
     let html = '<div class="month-grid">' + dowNames().map(d => `<div class="dow">${d}</div>`).join('');
     for (let i = 0; i < 42; i++) {
       const date = L.addDays(gridStart, i); const dp = L.parseDate(date);
       const list = byDay[date] || [];
       html += `<div class="daycell ${dp.m !== p.m ? 'other' : ''} ${date === todayS ? 'today' : ''}" data-day="${date}">
-        <div class="daynum">${dp.d}</div>${list.slice(0, list.length > 2 ? 1 : 2).map(evtChip).join('')}
+        <div class="daynum">${dp.d}</div>${list.slice(0, list.length > 2 ? 1 : 2).map(calChip).join('')}
         ${list.length > 2 ? `<div class="more">+${list.length - 1} more</div>` : ''}</div>`;
     }
     body.innerHTML = html + '</div>';
   } else if (calMode === 'week') {
     const start = weekStartOf(cursor); const end = L.addDays(start, 6);
+    rangeFrom = start; rangeTo = end;
     $('#cal-title').textContent = shortDate(start) + ' – ' + shortDate(end);
-    const occ = visibleEvents(start, end);
-    const byDay = {}; occ.forEach(e => (byDay[e.occDate] = byDay[e.occDate] || []).push(e));
+    const byDay = calendarByDay(start, end);
     body.innerHTML = '<div class="week-grid">' + Array.from({ length: 7 }, (_, i) => {
       const date = L.addDays(start, i);
       return `<div class="week-col ${date === todayS ? 'today' : ''}" data-day="${date}">
-        <h3>${dowNames()[i]}<br>${L.parseDate(date).d}</h3>${(byDay[date] || []).map(evtChip).join('') || '<p class="muted">—</p>'}</div>`;
+        <h3>${dowNames()[i]}<br>${L.parseDate(date).d}</h3>${(byDay[date] || []).map(calChip).join('') || '<p class="muted">—</p>'}</div>`;
     }).join('') + '</div>';
   } else {
+    rangeFrom = rangeTo = cursor;
     $('#cal-title').textContent = niceDate(cursor);
     const occ = visibleEvents(cursor, cursor);
-    body.innerHTML = occ.length ? '<div class="agenda">' + occ.map(ev => `
+    const dayChores = L.choresOnDate(state.chores, cursor, memberFilter, state.choreDone);
+    const evHtml = occ.map(ev => `
       <button class="agenda-item" data-event="${ev.id}" style="--c:${esc(eventColor(ev))}">
         <span class="agenda-time">${ev.allDay ? 'All day' : esc(fmtTime(ev.start)) + (ev.end ? '<br>' + esc(fmtTime(ev.end)) : '')}</span>
         <span><span class="ttl">${esc(ev.title)}</span>
         ${ev.location ? `<br>📍 ${esc(ev.location)}` : ''}${ev.notes ? `<br><span class="muted">${esc(ev.notes)}</span>` : ''}
-        <br>${ev.memberIds.map(id => avatar(memberById(id))).join(' ')}
+        <br>${(ev.memberIds || []).length ? ev.memberIds.map(id => avatar(memberById(id))).join(' ') : '<span class="muted">👨‍👩‍👧‍👦 Everyone (not assigned — tap to assign)</span>'}
         ${ev.recurrence.freq !== 'none' ? `<span class="muted">↻ ${esc(ev.recurrence.freq)}</span>` : ''}</span>
-      </button>`).join('') + '</div>'
+      </button>`).join('');
+    const choreHtml = dayChores.map(c => { const m = c.memberId ? memberById(c.memberId) : null; return `
+      <button class="agenda-item chore-agenda ${c.done ? 'done' : ''}" data-chore="${c.id}" data-chore-date="${c.occDate}" style="--c:${esc(m ? m.color : '#999')}" title="Open Chores for this day">
+        <span class="agenda-time">${c.done ? '✓ Done' : '⭐ Chore'}</span>
+        <span><span class="ttl">${esc(c.title)}</span>
+        <br>${m ? avatar(m) + ' ' + esc(m.name) : '<span class="muted">🧺 Anyone</span>'} <span class="muted">· ⭐ ${c.points}${c.repeat !== 'once' ? ' · ↻ ' + esc(c.repeat) : ''}</span></span>
+      </button>`; }).join('');
+    body.innerHTML = (occ.length || dayChores.length)
+      ? '<div class="agenda">' + evHtml + choreHtml + '</div>'
       : '<div class="empty">Nothing scheduled this day. Tap ＋ Event to add something.</div>';
   }
+  // Unassigned entries only show under Everyone — say so instead of looking empty.
+  const note = $('#filter-note');
+  if (note) {
+    const unassigned = memberFilter
+      ? L.expandEvents(state.events.filter(e => !(e.memberIds || []).length), rangeFrom, rangeTo).length : 0;
+    note.textContent = unassigned
+      ? `👨‍👩‍👧‍👦 ${unassigned} ${unassigned === 1 ? 'entry here isn’t' : 'entries here aren’t'} assigned to anyone, so ${unassigned === 1 ? 'it only shows' : 'they only show'} under Everyone. Open ${unassigned === 1 ? 'it' : 'one'} under Everyone and tap a name under “Who” to assign it.`
+      : '';
+    note.classList.toggle('hidden', !unassigned);
+    $('#view-calendar').classList.toggle('has-filter-note', !!unassigned);
+  }
   body.querySelectorAll('[data-event]').forEach(b => b.onclick = e => { e.stopPropagation(); openEvent(state.events.find(x => x.id === b.dataset.event)); });
+  body.querySelectorAll('[data-chore]').forEach(b => b.onclick = e => {
+    e.stopPropagation(); choreDate = b.dataset.choreDate; view = 'chores'; renderAll();
+  });
   body.querySelectorAll('[data-day]').forEach(c => c.onclick = () => { cursor = c.dataset.day; calMode = 'day'; renderCalendar(); });
 }
 function moveCursor(dir) {
@@ -239,10 +282,10 @@ $('#modal-form').addEventListener('submit', async e => {
 const val = id => document.getElementById(id).value;
 
 function openEvent(ev, presetDate) {
-  const e = ev || { title: '', date: presetDate || cursor, start: '09:00', end: '10:00', allDay: false, memberIds: [], location: '', notes: '', recurrence: { freq: 'none', until: null } };
+  const e = ev || { title: '', date: presetDate || cursor, start: '09:00', end: '10:00', allDay: false, memberIds: L.defaultEventMemberIds(state.members, memberFilter, meUser), location: '', notes: '', recurrence: { freq: 'none', until: null } };
   openModal(ev ? 'Edit event' : 'New event', `
     <label>Title <input id="f-title" type="text" maxlength="200" value="${esc(e.title)}" required placeholder="e.g. Soccer practice"></label>
-    <label>Who <span class="member-pick">${state.members.map(m =>
+    <label>Who <span class="muted">(tap names — nobody picked shows under Everyone only)</span> <span class="member-pick">${state.members.map(m =>
       `<button type="button" class="chip ${e.memberIds.includes(m.id) ? 'on' : ''}" data-pick="${m.id}" style="color:${esc(m.color)}">${avatar(m)} ${esc(m.name)}</button>`).join('') || '<span class="muted">Add family members in Settings</span>'}</span></label>
     <label>Date <input id="f-date" type="date" value="${esc(e.date)}" required></label>
     <label class="check"><input id="f-allday" type="checkbox" ${e.allDay ? 'checked' : ''}> All day</label>

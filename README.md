@@ -1,4 +1,4 @@
-# FamilyBoard v1.5.0 — your own Skylight-style family calendar
+# FamilyBoard v1.5.1 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -34,6 +34,19 @@ codes, and can generate a new invite code anytime (the old one stops
 working).
 
 ## What's new
+
+- **v1.5.1** — **entries show under your name, and chores are on the
+  calendar.** Bug fix: a new event used to start assigned to *nobody*, so
+  if you added an entry without tapping a name under "Who" it vanished
+  under every name filter and only showed under **Everyone**. New events
+  now start assigned to the person you're filtering by, or to you (the
+  member matching your login name). Entries that are still unassigned
+  (older ones, Google/ICS imports) show under Everyone, and the calendar
+  now says so with a note instead of looking empty — open one and tap a
+  name under "Who" to assign it. **Chores now appear on the calendar**
+  month, week and day views on their scheduled days (⭐, member color,
+  ✓ and struck through when done), follow the same name filter, count
+  toward "+N more", and tapping one opens the Chores tab for that day.
 
 - **v1.5.0** — **no more passwords.** Registration is **first name, last
   name, email** (plus board name, or an invite code to join). **New boards

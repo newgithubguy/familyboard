@@ -51,6 +51,48 @@ test('chore due rules: daily/weekly/once', () => {
   assert.ok(!L.choreDueOn({ repeat: 'once', date: '2026-12-30' }, '2026-12-31'));
 });
 
+test('v1.5.1 member filter: assigned event shows under member + Everyone; unassigned under Everyone only', () => {
+  const mine = { title: 'Dentist', memberIds: ['derrick'] };
+  const shared = { title: 'Dinner', memberIds: ['derrick', 'suma'] };
+  const unassigned = { title: 'Imported', memberIds: [] };
+  const legacy = { title: 'Old backup row' }; // no memberIds field at all
+  assert.ok(L.eventVisibleTo(mine, 'derrick'));
+  assert.ok(!L.eventVisibleTo(mine, 'suma'));
+  assert.ok(L.eventVisibleTo(mine, null));            // Everyone
+  assert.ok(L.eventVisibleTo(shared, 'derrick') && L.eventVisibleTo(shared, 'suma'));
+  assert.ok(!L.eventVisibleTo(unassigned, 'derrick')); // the reported bug shape
+  assert.ok(L.eventVisibleTo(unassigned, null));       // …but never vanishes
+  assert.ok(L.eventVisibleTo(legacy, null) && !L.eventVisibleTo(legacy, 'derrick'));
+});
+test('v1.5.1 new event defaults to filtered member, else logged-in name match, else first member', () => {
+  const members = [{ id: 'm1', name: 'Suma' }, { id: 'm2', name: 'Derrick' }];
+  assert.deepStrictEqual(L.defaultEventMemberIds(members, 'm1', { firstName: 'Derrick' }), ['m1']);
+  assert.deepStrictEqual(L.defaultEventMemberIds(members, null, { firstName: 'Derrick', name: 'Derrick Johnson' }), ['m2']);
+  assert.deepStrictEqual(L.defaultEventMemberIds(members, null, { username: 'derrick' }), ['m2']);
+  assert.deepStrictEqual(L.defaultEventMemberIds(members, null, { firstName: 'Nobody' }), ['m1']);
+  assert.deepStrictEqual(L.defaultEventMemberIds(members, 'gone', null), ['m1']);
+  assert.deepStrictEqual(L.defaultEventMemberIds([], null, { firstName: 'Derrick' }), []);
+});
+test('v1.5.1 chores on calendar: occurrence, filter, anyone, done state', () => {
+  const chores = [
+    { id: 'c1', title: 'Feed dog', memberId: 'derrick', repeat: 'daily', date: '2027-01-01', points: 1 },
+    { id: 'c2', title: 'Trash', memberId: 'suma', repeat: 'weekly', date: '2027-01-02', points: 2 },
+    { id: 'c3', title: 'Water plants', memberId: null, repeat: 'once', date: '2027-01-02', points: 1 },
+  ];
+  const done = { 'c1|2027-01-02': true };
+  const all = L.choresOnDate(chores, '2027-01-02', null, done);
+  assert.deepStrictEqual(all.map(c => c.id), ['c1', 'c2', 'c3']);
+  assert.strictEqual(all[0].done, true);
+  assert.strictEqual(all[1].done, false);
+  // Derrick's filter: his chore + the Anyone chore, not Suma's.
+  assert.deepStrictEqual(L.choresOnDate(chores, '2027-01-02', 'derrick', done).map(c => c.id), ['c1', 'c3']);
+  assert.deepStrictEqual(L.choresOnDate(chores, '2027-01-02', 'suma', done).map(c => c.id), ['c2', 'c3']);
+  // Weekly chore not due the next day; daily still due; once chore gone.
+  assert.deepStrictEqual(L.choresOnDate(chores, '2027-01-03', null, done).map(c => c.id), ['c1']);
+  assert.deepStrictEqual(L.choresOnDate(chores, '2027-01-09', 'suma', done).map(c => c.id), ['c2']);
+  assert.deepStrictEqual(L.choresOnDate([], '2027-01-02', null, {}), []);
+});
+
 test('weather scheme mapping by WMO code, dark at night', () => {
   assert.strictEqual(L.themeForWeather(0, 1), 'sunny');
   assert.strictEqual(L.themeForWeather(1, 1), 'sunny');

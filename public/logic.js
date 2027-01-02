@@ -127,6 +127,45 @@
     return chore.date === date;
   }
 
+  // ---- member filter (calendar) ----
+  // filterId null/'' = Everyone. An event assigned to a member shows under
+  // that member and under Everyone. An event assigned to nobody (memberIds
+  // empty — e.g. added before v1.5.1 without tapping a name, or imported
+  // from Google/ICS) shows under Everyone only, never vanishes entirely.
+  function eventVisibleTo(ev, filterId) {
+    if (!filterId) return true;
+    return Array.isArray(ev.memberIds) && ev.memberIds.includes(filterId);
+  }
+  // A chore assigned to a member shows under that member and Everyone.
+  // An "Anyone" chore (memberId null) is anybody's job, so it shows in
+  // every filter.
+  function choreVisibleTo(chore, filterId) {
+    if (!filterId) return true;
+    return !chore.memberId || chore.memberId === filterId;
+  }
+  // Chores due on one date, honoring the member filter, with done state.
+  function choresOnDate(chores, date, filterId, choreDone) {
+    return (chores || [])
+      .filter(c => choreDueOn(c, date) && choreVisibleTo(c, filterId))
+      .map(c => Object.assign({}, c, { occDate: date, done: !!(choreDone && choreDone[c.id + '|' + date]) }));
+  }
+  // Who a brand-new event starts assigned to: the member being filtered to,
+  // else the member matching the logged-in user's name, else the first
+  // member. (Before v1.5.1 new events started assigned to nobody, so they
+  // disappeared under every name filter and only showed under Everyone.)
+  function defaultEventMemberIds(members, filterId, meUser) {
+    const list = members || [];
+    if (!list.length) return [];
+    if (filterId && list.some(m => m.id === filterId)) return [filterId];
+    const names = [meUser && meUser.name, meUser && meUser.firstName, meUser && meUser.username]
+      .filter(Boolean).map(s => String(s).trim().toLowerCase());
+    const match = list.find(m => {
+      const mn = String(m.name || '').trim().toLowerCase();
+      return names.some(n => n === mn || n.split(/\s+/)[0] === mn.split(/\s+/)[0]);
+    });
+    return [match ? match.id : list[0].id];
+  }
+
   // ---- weather schemes ----
   // Map an Open-Meteo WMO weather code to a color scheme. At night the
   // board goes dark whatever the weather, so a wall tablet does not blaze.
@@ -152,5 +191,5 @@
     return h + ':' + m[2] + ' ' + ap;
   }
 
-  return { pad, parseDate, fmtDate, toISODate, fromISODate, addDays, daysInMonth, diffDays, occurrenceDates, expandEvents, eventsToICS, parseICS, choreDueOn, themeForWeather, formatSunTime };
+  return { pad, parseDate, fmtDate, toISODate, fromISODate, addDays, daysInMonth, diffDays, occurrenceDates, expandEvents, eventsToICS, parseICS, choreDueOn, eventVisibleTo, choreVisibleTo, choresOnDate, defaultEventMemberIds, themeForWeather, formatSunTime };
 });
