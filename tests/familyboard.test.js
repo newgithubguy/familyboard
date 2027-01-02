@@ -81,7 +81,7 @@ async function startServer(env) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = 'http://127.0.0.1:' + port;
   proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dataDir }, env || {}),
+    env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dataDir, RESEND_API_KEY: '', EMAIL_FROM: '', FB_TEST_MAIL_FILE: '', FB_EMAIL_CODE_TTL_MS: '' }, env || {}),
     stdio: ['ignore', 'pipe', 'pipe']
   });
   for (let i = 0; i < 60; i++) {
@@ -575,4 +575,105 @@ test('v1.2.0 single-board data migrates into the first account untouched', async
   assert.ok(/^[0-9A-F]{8}$/.test(people.body.inviteCode));
   assert.strictEqual(people.body.account.name, 'The Johnsons');
   fs.rmSync(oldDir, { recursive: true, force: true });
+});
+
+test('email passcode login: confirm email, emailed code logs in, codes are single-use and hashed', async () => {
+  await stopServer();
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-email-'));
+  const mailFile = path.join(dataDir, 'mail.log');
+  const mails = () => fs.existsSync(mailFile)
+    ? fs.readFileSync(mailFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+  const lastCodeFor = to => {
+    const m = mails().filter(x => x.to === to).pop();
+    assert.ok(m, 'mail sent to ' + to);
+    const code = (m.text.match(/\b(\d{6})\b/) || [])[1];
+    assert.ok(code, 'code in mail');
+    return code;
+  };
+  // Mail not configured: clear message, email saves as unconfirmed.
+  await startServer();
+  const noMail = await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
+  assert.strictEqual(noMail.status, 503);
+  assert.match(noMail.body.error, /not set up/);
+  const reg = await post('/api/register', { username: 'mailowner', password: 'mail-pass-123', mode: 'create', accountName: 'Mail Family' }, null);
+  assert.strictEqual(reg.status, 201);
+  const owner = cookieOf(reg);
+  assert.strictEqual((await api('/api/me', {}, owner)).body.mailConfigured, false);
+  const saved = await post('/api/me/email', { email: 'Derrick@Example.com', password: 'mail-pass-123' }, owner);
+  assert.strictEqual(saved.status, 200);
+  assert.strictEqual(saved.body.pendingEmail, 'derrick@example.com'); // lowercased
+  assert.strictEqual(saved.body.mailConfigured, false);
+  assert.strictEqual((await post('/api/me/email', { email: 'x@example.com', password: 'wrong-pass' }, owner)).status, 401);
+  assert.strictEqual((await post('/api/me/email', { email: 'not-an-email', password: 'mail-pass-123' }, owner)).status, 400);
+  // Restart with mail stub: resend confirmation, wrong code fails, right confirms.
+  await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile });
+  assert.strictEqual((await api('/api/me', {}, owner)).body.mailConfigured, true);
+  assert.strictEqual((await post('/api/me/email/resend', {}, owner)).status, 200);
+  const confirmCode = lastCodeFor('derrick@example.com');
+  const usersRaw = fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8');
+  assert.ok(!usersRaw.includes('"' + confirmCode + '"'), 'code not stored plaintext');
+  assert.strictEqual((await post('/api/me/email/confirm', { code: '000000' === confirmCode ? '111111' : '000000' }, owner)).status, 401);
+  const confirmed = await post('/api/me/email/confirm', { code: confirmCode }, owner);
+  assert.strictEqual(confirmed.status, 200);
+  assert.strictEqual(confirmed.body.email, 'derrick@example.com');
+  // Duplicate email (any case) rejected for another user.
+  const reg2 = await post('/api/register', { username: 'otheruser', password: 'other-pass-123', mode: 'create', accountName: 'Other Family' }, null);
+  const other = cookieOf(reg2);
+  assert.strictEqual((await post('/api/me/email', { email: 'DERRICK@example.COM', password: 'other-pass-123' }, other)).status, 409);
+  // Unknown email: same generic response, no mail sent.
+  const beforeUnknown = mails().length;
+  const unknown = await post('/api/login/email/request', { email: 'nobody@example.com' }, null);
+  assert.strictEqual(unknown.status, 200);
+  assert.match(unknown.body.message, /If that email is registered/);
+  assert.strictEqual(mails().length, beforeUnknown);
+  // Known email, mixed case: code arrives, logs in, reuse fails.
+  const req1 = await post('/api/login/email/request', { email: 'Derrick@EXAMPLE.com' }, null);
+  assert.strictEqual(req1.status, 200);
+  assert.strictEqual(req1.body.message, unknown.body.message);
+  const loginCode = lastCodeFor('derrick@example.com');
+  const login = await post('/api/login/email/verify', { email: 'derrick@example.com', code: loginCode }, null);
+  assert.strictEqual(login.status, 200);
+  assert.strictEqual(login.body.user.username, 'mailowner');
+  assert.strictEqual((await api('/api/state', {}, cookieOf(login))).status, 200);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: loginCode }, null)).status, 401); // single-use
+  // Newer code invalidates older.
+  await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile }); // reset request throttle
+  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
+  const oldCode = lastCodeFor('derrick@example.com');
+  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
+  const newCode = lastCodeFor('derrick@example.com');
+  if (oldCode !== newCode)
+    assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: oldCode }, null)).status, 401);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: newCode }, null)).status, 200);
+  // Five wrong attempts kill the code, even for the right code after.
+  await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile });
+  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
+  const capped = lastCodeFor('derrick@example.com');
+  const wrong = capped === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i++)
+    assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: wrong }, null)).status, 401);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: capped }, null)).status, 401);
+  // Request throttle: 3 requests ok, 4th paused.
+  await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile });
+  for (let i = 0; i < 3; i++)
+    assert.strictEqual((await post('/api/login/email/request', { email: 'derrick@example.com' }, null)).status, 200);
+  assert.strictEqual((await post('/api/login/email/request', { email: 'derrick@example.com' }, null)).status, 429);
+  // Expired code fails (short TTL via test env; real epoch-ms comparison).
+  await stopServer(); await startServer({ FB_TEST_MAIL_FILE: mailFile, FB_EMAIL_CODE_TTL_MS: '50' });
+  await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
+  const expired = lastCodeFor('derrick@example.com');
+  await new Promise(r => setTimeout(r, 90));
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: expired }, null)).status, 401);
+  // Pending (unapproved) user with a confirmed email gets no usable code.
+  await stopServer();
+  const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8'));
+  stored.users.find(u => u.username === 'mailowner').status = 'pending';
+  fs.writeFileSync(path.join(dataDir, 'users.json'), JSON.stringify(stored));
+  await startServer({ FB_TEST_MAIL_FILE: mailFile });
+  const beforePending = mails().length;
+  const pend = await post('/api/login/email/request', { email: 'derrick@example.com' }, null);
+  assert.strictEqual(pend.status, 200);
+  assert.match(pend.body.message, /If that email is registered/);
+  assert.strictEqual(mails().length, beforePending);
+  assert.strictEqual((await post('/api/login/email/verify', { email: 'derrick@example.com', code: expired }, null)).status, 401);
 });

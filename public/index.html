@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FamilyBoard — Family Calendar</title>
 <meta name="description" content="A Skylight-style family calendar, chores, lists and meals board for a kitchen wall tablet.">
-<link rel="icon" href="icon.svg?v=1.4.0" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest?v=1.4.0">
+<link rel="icon" href="icon.svg?v=1.4.1" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest?v=1.4.1">
 <meta name="theme-color" content="#fdf6ec">
-<script src="theme-init.js?v=1.4.0"></script>
-<link rel="stylesheet" href="styles.css?v=1.4.0">
+<script src="theme-init.js?v=1.4.1"></script>
+<link rel="stylesheet" href="styles.css?v=1.4.1">
 </head>
 <body>
 <div id="login" class="login hidden">
@@ -25,13 +25,21 @@
     <form id="login-form">
       <div class="login-tabs" role="group" aria-label="Login type">
         <button type="button" id="login-mode-password" class="login-tab active">Password</button>
+        <button type="button" id="login-mode-email" class="login-tab">Email code</button>
         <button type="button" id="login-mode-passcode" class="login-tab">Passcode</button>
       </div>
       <input type="text" id="login-username" autocomplete="username" placeholder="Username" required>
       <input type="password" id="login-password" autocomplete="current-password" placeholder="Password" required>
       <input type="password" id="login-passcode" class="hidden" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="current-password" placeholder="4–6 digit passcode">
-      <button type="submit" class="btn primary big">Open the board</button>
+      <button type="submit" id="login-submit" class="btn primary big">Open the board</button>
       <p class="muted hidden" id="passcode-note">Passcode login works after you set a passcode in Settings.</p>
+    </form>
+    <form id="email-login-form" class="hidden">
+      <input type="email" id="login-email" autocomplete="email" placeholder="Your email address">
+      <button type="button" id="email-code-request" class="btn primary big">Email me a code</button>
+      <input type="text" id="login-email-code" class="hidden" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code from your email">
+      <button type="submit" id="email-code-verify" class="btn primary big hidden">Log in with code</button>
+      <p class="muted">We email you a 6-digit code that works for 10 minutes. Add your email first in Settings → My login.</p>
     </form>
     <form id="register-form" class="hidden">
       <div class="login-tabs" role="group" aria-label="Register type">
@@ -55,7 +63,7 @@
     <p class="login-features-intro">FamilyBoard turns a kitchen tablet, phone, or computer into a shared family command center.</p>
     <p class="login-video"><a class="btn primary login-video-btn" href="https://youtu.be/_eegzHyrQkY" target="_blank" rel="noopener noreferrer">▶ Watch the demo video</a></p>
     <figure class="board-preview">
-      <img src="board-preview.svg?v=1.4.0" width="1100" height="688" alt="Screenshot of the FamilyBoard calendar showing a color-coded month view for the demo family, with chores, lists, meals, and photos in the navigation">
+      <img src="board-preview.svg?v=1.4.1" width="1100" height="688" alt="Screenshot of the FamilyBoard calendar showing a color-coded month view for the demo family, with chores, lists, meals, and photos in the navigation">
       <figcaption>The board at a glance — calendar, chores, lists, meals, and photos for the whole family.</figcaption>
     </figure>
     <div class="feature-grid">
@@ -92,7 +100,7 @@
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">👨‍👩‍👧‍👦</div>
         <h3>Your own board</h3>
-        <p>Up to 10 users per board. The owner shares an invite code and approves everyone who joins. Everyone picks their own color scheme and can log in with a passcode.</p>
+        <p>Up to 10 users per board. The owner shares an invite code and approves everyone who joins. Everyone picks their own color scheme and can log in with a password, an emailed code, or a passcode.</p>
       </article>
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true">🔁</div>
@@ -112,7 +120,7 @@
 <div id="app" class="hidden">
   <header class="topbar">
     <div class="brand">
-      <img src="icon.svg?v=1.4.0" alt="" class="brand-icon">
+      <img src="icon.svg?v=1.4.1" alt="" class="brand-icon">
       <div>
         <div id="family-name" class="family-name">FamilyBoard</div>
         <div id="demo-badge" class="demo-badge hidden">Demo data — clear it in Settings</div>
@@ -239,6 +247,27 @@
             <button id="passcode-set" class="btn primary">Set passcode</button>
             <button id="passcode-remove" class="btn danger-ghost hidden">Remove passcode</button>
           </div>
+          <hr>
+          <p class="muted" id="email-status"></p>
+          <label>Email for email-code login
+            <input id="my-email" type="email" autocomplete="email" placeholder="you@example.com">
+          </label>
+          <label>Confirm with your password
+            <input id="my-email-password" type="password" autocomplete="current-password" placeholder="Your password">
+          </label>
+          <div class="row">
+            <button id="email-save" class="btn primary">Save email</button>
+            <button id="email-remove" class="btn danger-ghost hidden">Remove email</button>
+          </div>
+          <div id="email-confirm-box" class="hidden">
+            <label>Confirmation code from your email
+              <input id="my-email-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code">
+            </label>
+            <div class="row">
+              <button id="email-confirm" class="btn primary">Confirm email</button>
+              <button id="email-resend" class="btn">Resend code</button>
+            </div>
+          </div>
         </div>
         <div class="card" id="google-card">
           <h3>Google Calendar</h3>
@@ -301,13 +330,13 @@
         </div>
         <div class="card">
           <h3>About</h3>
-          <p>FamilyBoard <strong>v1.4.0</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
+          <p>FamilyBoard <strong>v1.4.1</strong> — a Skylight-style family board you run yourself. Not affiliated with Skylight.</p>
           <p class="muted">Outlook sync, notifications, and editing a single occurrence of a recurring event are deferred for a later version. Google Calendar import (owner, Settings) and .ics import/export move events today.</p>
         </div>
       </div>
     </section>
   </main>
-  <footer class="footer">FamilyBoard v1.4.0 · Your data stays in your container's <code>/data</code> volume</footer>
+  <footer class="footer">FamilyBoard v1.4.1 · Your data stays in your container's <code>/data</code> volume</footer>
 </div>
 
 <div id="screensaver" class="screensaver hidden" role="button" aria-label="Screensaver — tap to wake">
@@ -351,7 +380,7 @@
 
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="logic.js?v=1.4.0"></script>
-<script src="app.js?v=1.4.0"></script>
+<script src="logic.js?v=1.4.1"></script>
+<script src="app.js?v=1.4.1"></script>
 </body>
 </html>

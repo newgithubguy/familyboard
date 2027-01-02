@@ -1,4 +1,4 @@
-# FamilyBoard v1.4.0 — your own Skylight-style family calendar
+# FamilyBoard v1.4.1 — your own Skylight-style family calendar
 
 FamilyBoard is a family wall calendar you run yourself in one small container:
 month/week/day calendar with color-coded family members, chores with stars,
@@ -24,6 +24,16 @@ can generate a new invite code anytime (the old one stops working).
 
 ## What's new
 
+- **v1.4.1** — **email passcode login**: add and confirm your email in
+  **Settings → My login**, then log in from the login screen's **Email code**
+  tab — we email you a 6-digit code that works for 10 minutes, once. Needs
+  the mail settings below (`RESEND_API_KEY` + `EMAIL_FROM`); until those are
+  set, the app says email login is not set up and password/passcode login
+  work as before. The 4–6 digit passcode login from v1.4.0 stays as an extra
+  option. Also fixes the photo preview (lightbox) controls showing as
+  blank white boxes in light themes — controls are now dark-on-light in
+  every scheme, with the title and actions on their own bars.
+
 - **v1.4.0** — four additions from Derrick's Jan 2 task list:
   **Google Calendar import** (board owner pastes Google's secret iCal
   address in Settings, imports and re-syncs; manual events and member
@@ -32,7 +42,7 @@ can generate a new invite code anytime (the old one stops working).
   follows you; the owner still sets the board default), and **passcode
   login** (optional 4–6 digit code per user, set in Settings).
 
-- **v1.4.0** — wording cleanup on the pre-login page and docs.
+- **v1.3.3** — wording cleanup on the pre-login page and docs.
 
 - **v1.3.2** — the pre-login page now links to the **demo video**
   (https://youtu.be/_eegzHyrQkY) with a "Watch the demo video" button
@@ -71,7 +81,7 @@ Host port **8090** is used because 8082 (fi-cal), 8085 (BurgerMiester),
 
    ```bash
    cd ~/familyboard          # <-- the folder containing Dockerfile
-   docker build -t familyboard:1.4.0 .
+   docker build -t familyboard:1.4.1 .
    ```
 
 2. In Dockhand, create a new stack named `familyboard` and paste in the
@@ -103,10 +113,10 @@ idle (minutes are set in Settings).
 
 ```bash
 cd ~/familyboard            # <-- folder containing Dockerfile
-docker build -t familyboard:1.4.0 .
+docker build -t familyboard:1.4.1 .
 docker run -d --name familyboard --restart unless-stopped \
   -p 8090:3000 -e TZ=America/New_York \
-  -v familyboard_data:/data familyboard:1.4.0
+  -v familyboard_data:/data familyboard:1.4.1
 ```
 
 Then open http://localhost:8090 (or the host's LAN address + `:8090`).
@@ -141,6 +151,38 @@ wall tablet stays logged in). Usernames are unique across the whole app.
   the board owner can remove a member's passcode (never see it). Passcode
   guessing is throttled harder than passwords: 5 failures pause passcode
   login for 15 minutes.
+- **Email passcode login (optional):** each user can add an email address in
+  **Settings → My login** (confirmed with their password, then with a code
+  emailed to that address — the email only works for login after confirming).
+  On the login screen's **Email code** tab, enter the email, tap **Email me
+  a code**, and log in with the 6-digit code (valid 10 minutes, single-use,
+  stored only as a hash; requesting a new code kills the old one, 5 wrong
+  tries kill the code, code requests are throttled). Emails are unique
+  across the app. Only approved users with a confirmed email receive a
+  usable code, and the response never reveals whether an email is
+  registered. Changing/removing the email needs the password again.
+
+### Turn on email sending (owner, one time)
+
+Email is sent through [Resend](https://resend.com). In your Dockhand stack,
+add these two environment variables to the `familyboard` service (the
+compose file has them as commented placeholders), then redeploy:
+
+```yaml
+    environment:
+      TZ: America/New_York
+      RESEND_API_KEY: re_your_resend_api_key_here
+      EMAIL_FROM: FamilyBoard <board@your-verified-domain.example>
+```
+
+- `RESEND_API_KEY` — your Resend API key (starts with `re_`). Keep it in the
+  stack only; never commit it to GitHub.
+- `EMAIL_FROM` — the sending address. Its domain must be verified in Resend
+  (the same verified domain you use for other apps works); the part before
+  `<...>` is the display name.
+- Until both are set, Settings and the login screen say email login is not
+  set up yet; users can still save an email address, and confirm it later
+  with **Resend code** once mail is on.
 - **Color scheme per user:** **Settings → My login → My color scheme** is
   yours alone and follows your login on any device (including the Weather
   scheme). "Use board default" falls back to the board default scheme,

@@ -14,7 +14,7 @@ const UPLOADS = path.join(DATA_DIR, 'uploads');
 const ACCOUNTS_DIR = path.join(DATA_DIR, 'accounts');
 const LEGACY_DB_FILE = path.join(DATA_DIR, 'familyboard.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const THEMES = ['light', 'dark', 'auto', 'skyblue', 'sunny', 'sunnysky', 'weather'];
 const MAX_USERS_PER_ACCOUNT = 10;
 const MAX_PHOTOS_PER_BOARD = 20; // per board/account, to save disk space
@@ -154,7 +154,11 @@ function saveUsers() {
 }
 const inviteCode = () => crypto.randomBytes(4).toString('hex').toUpperCase(); // 8 chars
 const accountUsers = accountId => users.filter(u => u.accountId === accountId);
-const publicUser = u => ({ id: u.id, username: u.username, accountId: u.accountId, role: u.role, status: u.status, createdAt: u.createdAt, theme: u.theme || null, hasPasscode: !!u.passcodeHash });
+const publicUser = (u, self) => {
+  const out = { id: u.id, username: u.username, accountId: u.accountId, role: u.role, status: u.status, createdAt: u.createdAt, theme: u.theme || null, hasPasscode: !!u.passcodeHash };
+  if (self) { out.email = u.email || null; out.pendingEmail = u.pendingEmail || null; }
+  return out;
+};
 const publicAccount = a => a ? ({ id: a.id, name: a.name, ownerId: a.ownerId, createdAt: a.createdAt }) : null;
 
 // v1.2.0 -> v1.3.0 migration: the single board + its users become the first
@@ -242,6 +246,98 @@ function notePasscodeFail(req) {
   if (!rec || Date.now() - rec.since > 15 * 60000) passcodeFails.set(ip, { count: 1, since: Date.now() });
   else rec.count++;
 }
+// ---- email passcode login (Resend) ----
+// Like BurgerMiester: enter your email, get a 6-digit code by email, log in
+// with it. Sending uses the Resend HTTP API with RESEND_API_KEY + EMAIL_FROM
+// from the environment (set in the Dockhand stack; never in code). Without
+// them, email login reports it is not set up and password/passcode login
+// carry on as before.
+const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
+const EMAIL_FROM = process.env.EMAIL_FROM || '';
+const mailConfigured = () => !!(process.env.FB_TEST_MAIL_FILE || (RESEND_API_KEY && EMAIL_FROM));
+const EMAIL_CODE_TTL_MS = Number(process.env.FB_EMAIL_CODE_TTL_MS) || 10 * 60000;
+const cleanEmail = v => {
+  const e = String(v || '').trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) && e.length <= 254 ? e : null;
+};
+async function sendMail(to, subject, text, html) {
+  // Test stub: capture mail to a file instead of sending. Only active when
+  // FB_TEST_MAIL_FILE is set (tests); production sends via Resend below.
+  if (process.env.FB_TEST_MAIL_FILE) {
+    fs.appendFileSync(process.env.FB_TEST_MAIL_FILE, JSON.stringify({ to, subject, text }) + '\n');
+    return true;
+  }
+  if (!RESEND_API_KEY || !EMAIL_FROM) return false;
+  const from = EMAIL_FROM.includes('<') ? EMAIL_FROM : 'FamilyBoard <' + EMAIL_FROM + '>';
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + RESEND_API_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from, to: [to], subject, text, html }),
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!r.ok) throw new Error('mail send failed (' + r.status + ')');
+  return true;
+}
+function codeEmail(code, purpose) {
+  const what = purpose === 'confirm' ? 'confirm your email address for FamilyBoard' : 'log in to FamilyBoard';
+  return {
+    subject: 'Your FamilyBoard code: ' + code,
+    text: 'Use this code to ' + what + ':\n\n' + code + '\n\nIt works for 10 minutes and can be used once. ' +
+      'If you did not request it, ignore this email — nobody can log in without the code.\n\n— FamilyBoard',
+    html: '<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px">' +
+      '<h2 style="margin:0 0 8px">🗓️ FamilyBoard</h2>' +
+      '<p>Use this code to ' + what + ':</p>' +
+      '<p style="font-size:36px;font-weight:bold;letter-spacing:6px;margin:16px 0">' + code + '</p>' +
+      '<p>It works for 10 minutes and can be used once. If you did not request it, ignore this email — nobody can log in without the code.</p></div>'
+  };
+}
+// Codes are stored only as an HMAC hash (never plaintext), single-use,
+// 10-minute expiry as an epoch-ms number, max 5 verify attempts. Issuing a
+// new code replaces the old one, so only the newest code works.
+function issueEmailCode(user, purpose, email) {
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  user.emailCode = {
+    hash: sign('emailcode:' + user.id + ':' + purpose + ':' + code),
+    purpose, email, expiresAt: Date.now() + EMAIL_CODE_TTL_MS, attempts: 0
+  };
+  saveUsers();
+  return code;
+}
+// Returns true and consumes the code on success; counts failed attempts and
+// kills the code after 5, on expiry, or on purpose/email mismatch.
+function verifyEmailCode(user, purpose, email, code) {
+  const rec = user && user.emailCode;
+  if (!rec || rec.purpose !== purpose || rec.email !== email) return false;
+  if (Date.now() >= rec.expiresAt || rec.attempts >= 5) { delete user.emailCode; saveUsers(); return false; }
+  const want = Buffer.from(rec.hash);
+  const got = Buffer.from(sign('emailcode:' + user.id + ':' + purpose + ':' + String(code || '').trim()));
+  if (want.length === got.length && crypto.timingSafeEqual(want, got)) {
+    delete user.emailCode; saveUsers(); return true;
+  }
+  rec.attempts++;
+  if (rec.attempts >= 5) delete user.emailCode;
+  saveUsers();
+  return false;
+}
+// Request throttle: 3 code requests per 15 minutes per email and per IP.
+const emailCodeRequests = new Map();
+function emailRequestThrottled(req, email) {
+  const now = Date.now();
+  for (const key of ['ip:' + clientIp(req), 'email:' + email]) {
+    const rec = emailCodeRequests.get(key);
+    if (rec && now - rec.since < 15 * 60000 && rec.count >= 3) return true;
+  }
+  return false;
+}
+function noteEmailRequest(req, email) {
+  const now = Date.now();
+  for (const key of ['ip:' + clientIp(req), 'email:' + email]) {
+    const rec = emailCodeRequests.get(key);
+    if (!rec || now - rec.since > 15 * 60000) emailCodeRequests.set(key, { count: 1, since: now });
+    else rec.count++;
+  }
+}
+
 // ---- Google Calendar (secret iCal address) ----
 // The owner pastes Google Calendar's "Secret address in iCal format". It is
 // stored only on the account record in users.json — never in board state,
@@ -425,7 +521,7 @@ const server = http.createServer(async (req, res) => {
         } catch (e) { console.error('legacy uploads adopt', e); }
       }
       loadBoard(account);
-      return json(res, 201, { ok: true, owner: true, user: publicUser(user), account: publicAccount(account) }, { 'Set-Cookie': makeCookie(req, user) });
+      return json(res, 201, { ok: true, owner: true, user: publicUser(user, true), account: publicAccount(account) }, { 'Set-Cookie': makeCookie(req, user) });
     }
     if (p === '/api/login' && req.method === 'POST') {
       if (throttled(req)) return json(res, 429, { error: 'Too many tries — wait a few minutes and try again.' });
@@ -439,7 +535,7 @@ const server = http.createServer(async (req, res) => {
       if (user.status !== 'approved')
         return json(res, 403, { error: 'You are registered but still waiting for the board owner to approve you. You can log in once they do.' });
       authFails.delete(clientIp(req));
-      return json(res, 200, { ok: true, user: publicUser(user) }, { 'Set-Cookie': makeCookie(req, user) });
+      return json(res, 200, { ok: true, user: publicUser(user, true) }, { 'Set-Cookie': makeCookie(req, user) });
     }
     if (p === '/api/login/passcode' && req.method === 'POST') {
       if (passcodeThrottled(req)) return json(res, 429, { error: 'Too many passcode tries — wait a few minutes, or log in with your password.' });
@@ -455,7 +551,37 @@ const server = http.createServer(async (req, res) => {
         return json(res, 401, { error: 'Username or passcode is not right — try again, or log in with your password.' });
       }
       passcodeFails.delete(clientIp(req));
-      return json(res, 200, { ok: true, user: publicUser(user) }, { 'Set-Cookie': makeCookie(req, user) });
+      return json(res, 200, { ok: true, user: publicUser(user, true) }, { 'Set-Cookie': makeCookie(req, user) });
+    }
+    if (p === '/api/login/email/request' && req.method === 'POST') {
+      if (!mailConfigured())
+        return json(res, 503, { error: 'Email login is not set up on this board yet. Log in with your username and password, or ask the board owner to set up email.' });
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      const email = cleanEmail(b.email);
+      // Generic response either way: never reveal whether the email exists,
+      // is approved, or has email login turned on.
+      const generic = { ok: true, message: 'If that email is registered and approved, a code is on its way. It works for 10 minutes.' };
+      if (!email) return json(res, 200, generic);
+      if (emailRequestThrottled(req, email))
+        return json(res, 429, { error: 'Too many code requests — wait a few minutes and try again, or log in with your password.' });
+      noteEmailRequest(req, email);
+      const user = users.find(u => u.email === email);
+      if (user && user.status === 'approved') {
+        const code = issueEmailCode(user, 'login', email);
+        const mail = codeEmail(code, 'login');
+        try { await sendMail(email, mail.subject, mail.text, mail.html); }
+        catch (e) { console.error('email code send failed:', e.message); }
+      }
+      return json(res, 200, generic);
+    }
+    if (p === '/api/login/email/verify' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      const email = cleanEmail(b.email);
+      const user = email ? users.find(u => u.email === email) : null;
+      const ok = user && user.status === 'approved' && verifyEmailCode(user, 'login', email, b.code);
+      if (!ok)
+        return json(res, 401, { error: 'That code is not right or has expired. Request a new code, or log in with your password.' });
+      return json(res, 200, { ok: true, user: publicUser(user, true) }, { 'Set-Cookie': makeCookie(req, user) });
     }
     if (p === '/api/logout' && req.method === 'POST')
       return json(res, 200, { ok: true }, { 'Set-Cookie': 'fb_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
@@ -464,7 +590,8 @@ const server = http.createServer(async (req, res) => {
       const account = user ? accounts.find(a => a.id === user.accountId) : null;
       return json(res, 200, {
         firstBoard: accounts.length === 0,
-        user: user ? publicUser(user) : null,
+        user: user ? publicUser(user, true) : null,
+        mailConfigured: mailConfigured(),
         account: publicAccount(account),
         pendingCount: user && user.role === 'owner' ? accountUsers(user.accountId).filter(u => u.status === 'pending').length : 0,
         version: VERSION
@@ -505,6 +632,59 @@ const server = http.createServer(async (req, res) => {
       if (!/^\d{4,6}$/.test(passcode)) return json(res, 400, { error: 'Passcode needs 4 to 6 digits.' });
       me.passcodeHash = hashPassword(passcode); saveUsers();
       return json(res, 200, { ok: true, hasPasscode: true });
+    }
+    // My email for email-code login (add/change/remove + confirmation code)
+    if (p === '/api/me/email' && (req.method === 'POST' || req.method === 'DELETE')) {
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      if (!checkPassword(String(b.password || ''), me.passHash))
+        return json(res, 401, { error: 'Your current password is not right — email not changed.' });
+      if (req.method === 'DELETE') {
+        delete me.email; delete me.pendingEmail; delete me.emailCode; saveUsers();
+        return json(res, 200, { ok: true, email: null, pendingEmail: null });
+      }
+      const email = cleanEmail(b.email);
+      if (!email) return json(res, 400, { error: 'That does not look like an email address.' });
+      if (users.some(u => u.id !== me.id && (u.email === email || u.pendingEmail === email)))
+        return json(res, 409, { error: 'That email is already used by another login on this app.' });
+      if (me.email === email) return json(res, 200, { ok: true, email, pendingEmail: null, mailConfigured: mailConfigured() });
+      me.pendingEmail = email;
+      if (!mailConfigured()) {
+        // Saved as unconfirmed; confirm later once mail is set up (Resend
+        // button in Settings). Email-code login stays off until confirmed.
+        delete me.emailCode; saveUsers();
+        return json(res, 200, { ok: true, email: me.email || null, pendingEmail: email, mailConfigured: false,
+          message: 'Email saved, but email sending is not set up on this board yet, so it cannot be confirmed or used for login until the owner adds the mail settings.' });
+      }
+      const code = issueEmailCode(me, 'confirm', email); // also saves pendingEmail
+      const mail = codeEmail(code, 'confirm');
+      try { await sendMail(email, mail.subject, mail.text, mail.html); }
+      catch (e) {
+        console.error('confirm code send failed:', e.message);
+        return json(res, 502, { error: 'Saved, but the confirmation code could not be sent. Check the address and use "Resend code", or ask the owner to check the mail settings.', pendingEmail: email });
+      }
+      return json(res, 200, { ok: true, email: me.email || null, pendingEmail: email, mailConfigured: true,
+        message: 'Confirmation code sent to ' + email + '. Enter it below to turn on email login.' });
+    }
+    if (p === '/api/me/email/resend' && req.method === 'POST') {
+      if (!me.pendingEmail) return json(res, 400, { error: 'No email is waiting for confirmation.' });
+      if (!mailConfigured())
+        return json(res, 503, { error: 'Email sending is not set up on this board yet. The owner needs to add the mail settings (RESEND_API_KEY and EMAIL_FROM) first.' });
+      if (emailRequestThrottled(req, me.pendingEmail))
+        return json(res, 429, { error: 'Too many code requests — wait a few minutes and try again.' });
+      noteEmailRequest(req, me.pendingEmail);
+      const code = issueEmailCode(me, 'confirm', me.pendingEmail);
+      const mail = codeEmail(code, 'confirm');
+      try { await sendMail(me.pendingEmail, mail.subject, mail.text, mail.html); }
+      catch (e) { console.error('confirm code send failed:', e.message); return json(res, 502, { error: 'The confirmation code could not be sent. Try again in a few minutes.' }); }
+      return json(res, 200, { ok: true, message: 'Confirmation code sent to ' + me.pendingEmail + '.' });
+    }
+    if (p === '/api/me/email/confirm' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req)).toString() || '{}');
+      if (!me.pendingEmail) return json(res, 400, { error: 'No email is waiting for confirmation.' });
+      if (!verifyEmailCode(me, 'confirm', me.pendingEmail, b.code))
+        return json(res, 401, { error: 'That code is not right or has expired. Use "Resend code" for a fresh one.' });
+      me.email = me.pendingEmail; delete me.pendingEmail; saveUsers();
+      return json(res, 200, { ok: true, email: me.email, pendingEmail: null });
     }
     // Google Calendar import (board owner only; secret URL never leaves server)
     if (p.startsWith('/api/google/')) {

@@ -2,7 +2,7 @@
 const L = window.FBLogic;
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let state = null, meUser = null, meAccount = null, pendingCount = 0;
+let state = null, meUser = null, meAccount = null, pendingCount = 0, mailConfigured = false;
 let view = 'calendar', calMode = 'month';
 let cursor = L.toISODate(new Date());       // calendar anchor date
 let choreDate = L.toISODate(new Date());
@@ -613,6 +613,16 @@ function renderSettings() {
     ? 'Passcode login is on for ' + meUser.username + '. Set a new one below to change it.'
     : 'No passcode set. Add one to log in with a quick 4–6 digit code instead of your password.';
   $('#passcode-remove').classList.toggle('hidden', !(meUser && meUser.hasPasscode));
+  $('#email-status').textContent = !mailConfigured
+    ? 'Email-code login is not set up on this board yet (the owner adds the mail settings). You can still save your email below; it can be confirmed once email is set up.'
+    : meUser && meUser.email
+      ? 'Email login is on for ' + meUser.email + '. On the login screen, choose Email code and we will email you a 6-digit code.'
+      : meUser && meUser.pendingEmail
+        ? meUser.pendingEmail + ' is waiting for confirmation — enter the code from your email below.'
+        : 'Add your email to log in with a code we email you — no password to type.';
+  if (meUser && (meUser.pendingEmail || meUser.email)) $('#my-email').value = meUser.pendingEmail || meUser.email;
+  $('#email-confirm-box').classList.toggle('hidden', !(meUser && meUser.pendingEmail));
+  $('#email-remove').classList.toggle('hidden', !(meUser && (meUser.email || meUser.pendingEmail)));
   renderPeople();
   renderGoogle();
 }
@@ -747,6 +757,42 @@ $('#passcode-remove').onclick = async () => {
     meUser.hasPasscode = false;
     $('#my-passcode-password').value = '';
     toast('Passcode removed');
+    renderSettings();
+  } catch (err) { toast(err.message, 7000); }
+};
+$('#email-save').onclick = async () => {
+  try {
+    const r = await api('/api/me/email', { method: 'POST', body: JSON.stringify({
+      email: val('my-email'), password: val('my-email-password') }) });
+    meUser.email = r.email; meUser.pendingEmail = r.pendingEmail;
+    if (typeof r.mailConfigured === 'boolean') mailConfigured = r.mailConfigured;
+    $('#my-email-password').value = '';
+    toast(r.message || 'Email saved', 7000);
+    renderSettings();
+  } catch (err) { toast(err.message, 7000); }
+};
+$('#email-confirm').onclick = async () => {
+  try {
+    const r = await api('/api/me/email/confirm', { method: 'POST', body: JSON.stringify({ code: val('my-email-code') }) });
+    meUser.email = r.email; meUser.pendingEmail = null;
+    $('#my-email-code').value = '';
+    toast('Email confirmed — email-code login is on');
+    renderSettings();
+  } catch (err) { toast(err.message, 7000); }
+};
+$('#email-resend').onclick = async () => {
+  try {
+    const r = await api('/api/me/email/resend', { method: 'POST', body: '{}' });
+    toast(r.message || 'Code sent', 7000);
+  } catch (err) { toast(err.message, 7000); }
+};
+$('#email-remove').onclick = async () => {
+  if (!confirm('Remove your email? Email-code login will turn off.')) return;
+  try {
+    await api('/api/me/email', { method: 'DELETE', body: JSON.stringify({ password: val('my-email-password') }) });
+    meUser.email = null; meUser.pendingEmail = null;
+    $('#my-email').value = ''; $('#my-email-password').value = '';
+    toast('Email removed');
     renderSettings();
   } catch (err) { toast(err.message, 7000); }
 };
@@ -944,6 +990,7 @@ function showAuthTab(which) {
   $('#tab-login').classList.toggle('active', which === 'login');
   $('#tab-register').classList.toggle('active', which === 'register');
   $('#login-form').classList.toggle('hidden', which !== 'login');
+  $('#email-login-form').classList.toggle('hidden', which !== 'login' || loginMode !== 'email');
   $('#register-form').classList.toggle('hidden', which !== 'register');
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
 }
@@ -972,16 +1019,44 @@ let loginMode = 'password';
 function showLoginMode(mode) {
   loginMode = mode;
   $('#login-mode-password').classList.toggle('active', mode === 'password');
+  $('#login-mode-email').classList.toggle('active', mode === 'email');
   $('#login-mode-passcode').classList.toggle('active', mode === 'passcode');
+  const emailMode = mode === 'email';
+  $('#login-username').classList.toggle('hidden', emailMode);
   $('#login-password').classList.toggle('hidden', mode !== 'password');
   $('#login-passcode').classList.toggle('hidden', mode !== 'passcode');
+  $('#login-submit').classList.toggle('hidden', emailMode);
+  $('#email-login-form').classList.toggle('hidden', !emailMode);
+  $('#login-username').required = !emailMode;
   $('#login-password').required = mode === 'password';
   $('#login-passcode').required = mode === 'passcode';
   $('#passcode-note').classList.toggle('hidden', mode !== 'passcode');
   $('#login-error').textContent = '';
 }
 $('#login-mode-password').onclick = () => showLoginMode('password');
+$('#login-mode-email').onclick = () => showLoginMode('email');
 $('#login-mode-passcode').onclick = () => showLoginMode('passcode');
+$('#email-code-request').onclick = async () => {
+  $('#login-error').textContent = ''; $('#login-ok').textContent = '';
+  const r = await fetch('/api/login/email/request', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: $('#login-email').value }) });
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) {
+    $('#login-ok').textContent = d.message || 'If that email is registered and approved, a code is on its way.';
+    $('#login-email-code').classList.remove('hidden');
+    $('#email-code-verify').classList.remove('hidden');
+    $('#login-email-code').focus();
+  } else $('#login-error').textContent = d.error || 'Could not request a code — try again.';
+};
+$('#email-login-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#login-error').textContent = ''; $('#login-ok').textContent = '';
+  const r = await fetch('/api/login/email/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: $('#login-email').value, code: $('#login-email-code').value }) });
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) { const me = await (await fetch('/api/me')).json().catch(() => ({})); mailConfigured = !!me.mailConfigured; enterBoard(d.user, me.account); }
+  else $('#login-error').textContent = d.error || 'That code did not work — try again.';
+});
 $('#login-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('#login-error').textContent = ''; $('#login-ok').textContent = '';
@@ -991,7 +1066,7 @@ $('#login-form').addEventListener('submit', async e => {
       ? { username: $('#login-username').value, passcode: $('#login-passcode').value }
       : { username: $('#login-username').value, password: $('#login-password').value }) });
   const d = await r.json().catch(() => ({}));
-  if (r.ok) { const me = await (await fetch('/api/me')).json().catch(() => ({})); enterBoard(d.user, me.account); }
+  if (r.ok) { const me = await (await fetch('/api/me')).json().catch(() => ({})); mailConfigured = !!me.mailConfigured; enterBoard(d.user, me.account); }
   else $('#login-error').textContent = d.error || 'Login failed — try again.';
 });
 $('#register-form').addEventListener('submit', async e => {
@@ -1013,7 +1088,7 @@ $('#register-form').addEventListener('submit', async e => {
 (async function boot() {
   tickClock(); setInterval(tickClock, 1000);
   const me = await (await fetch('/api/me')).json().catch(() => ({}));
-  meUser = me.user || null; meAccount = me.account || null;
+  meUser = me.user || null; meAccount = me.account || null; mailConfigured = !!me.mailConfigured;
   pendingCount = me.pendingCount || 0; renderPendingBadge();
   setInterval(() => { if (meUser && $('#screensaver').classList.contains('hidden') && !$('#modal').open) refresh(); }, 60000);
   setInterval(() => { if (meUser) loadWeather(); }, 30 * 60000);

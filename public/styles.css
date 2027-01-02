@@ -265,18 +265,26 @@ html[data-theme="sunny"] .login-eyebrow,html[data-theme="sunnysky"] .login-eyebr
 .photo-card.drag-over{outline:3px dashed var(--accent);outline-offset:-3px}
 .photo-card .bar .icon-btn{min-width:44px;min-height:44px}
 .photo-card .bar .icon-btn:disabled{opacity:.3}
-.lightbox{position:fixed;inset:0;z-index:60;background:rgba(10,8,6,.92);color:#fff;display:flex;flex-direction:column;padding:1rem;gap:.7rem}
-.lightbox-top{display:flex;align-items:flex-start;gap:1rem}
+/* Lightbox colors are explicit (not theme variables) so controls stay
+   readable in every scheme: dark text on warm light buttons, white title
+   text on a dark bar, over a near-opaque dark overlay. */
+.lightbox{position:fixed;inset:0;z-index:90;background:#0a0806;color:#fff;display:flex;flex-direction:column;padding:1rem;gap:.7rem}
+.lightbox-top{display:flex;align-items:center;gap:1rem;background:rgba(0,0,0,.55);border-radius:14px;padding:.7rem 1rem;flex:none}
 .lightbox-top>div{flex:1;min-width:0}
-.lb-name{font-weight:800;font-size:1.15rem;overflow-wrap:anywhere}
-.lightbox .muted{color:#d8cfc4}
+.lb-name{font-weight:800;font-size:1.15rem;overflow-wrap:anywhere;color:#fff}
+.lightbox .muted{color:#e8ddcf}
 .lightbox-main{flex:1;min-height:0;display:flex;align-items:center;gap:.6rem}
 .lightbox-main img{flex:1;min-width:0;max-height:100%;object-fit:contain;border-radius:12px}
+.lightbox .btn{background:#fff8ec;color:#2b2118;border-color:#d8c9ae}
+.lightbox .btn:hover{background:#ffefc9}
+.lightbox .btn:focus-visible{outline:3px solid #ffb020;outline-offset:2px}
+.lightbox .btn.danger-ghost{color:#b3261e}
 .lb-nav{min-width:52px;min-height:64px;font-size:1.8rem;flex:none}
-.lb-nav:disabled{opacity:.3}
-.lightbox-actions{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:center}
-.lightbox-actions select{min-height:44px;font-size:1rem}
-@media (max-width:560px){.lb-nav{min-width:44px}.lightbox{padding:.6rem}}
+.lb-nav:disabled{opacity:.35}
+.lightbox-actions{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:center;background:rgba(0,0,0,.55);border-radius:14px;padding:.7rem 1rem;flex:none}
+.lightbox-actions label{color:#fff;font-weight:700;display:inline-flex;align-items:center;gap:.5rem}
+.lightbox-actions select{min-height:46px;min-width:180px;font-size:1rem;background:#fff8ec;color:#2b2118;border:2px solid #d8c9ae;border-radius:12px;padding:.4rem .6rem}
+@media (max-width:560px){.lb-nav{min-width:44px}.lightbox{padding:.6rem}.lightbox-actions select{min-width:140px}}
 .photo-card .bar{gap:.3rem}
 .photo-card .bar span{font-size:.92rem}
 .photo-card .bar .icon-btn{min-width:40px;min-height:40px;padding:.2rem}
